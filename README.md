@@ -55,7 +55,11 @@ Or, for a private setup, use [Tailscale](https://tailscale.com) with `tailscale 
 
 Every release publishes a multi-arch image (amd64 and arm64) to `ghcr.io/alexswensen/sheafly`, and to Docker Hub when that's configured (see below). Images are tagged with the version (`1.4.2`, `1.4`, `1`) and `latest`. To use one instead of building locally, replace `build: .` with `image: ghcr.io/alexswensen/sheafly:1` in `docker-compose.yml`.
 
-#### Unraid
+### Unraid
+
+This app is available to install in the unraid [Community Applications](https://ca.unraid.net/apps/sheafly-0g6xu8f06njcmj) plugin.
+
+#### Unraid Manual Install
 
 1. Copy the template into Unraid's user templates folder. From the Unraid terminal (**>\_** in the top right):
 
