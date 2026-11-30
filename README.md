@@ -65,10 +65,10 @@ This app is available to install in the Unraid [Community Applications](https://
 
    ```bash
    wget -O /boot/config/plugins/dockerMan/templates-user/my-sheafly.xml \
-     https://raw.githubusercontent.com/AlexSwensen/sheafly/main/templates/sheafly.xml
+     https://raw.githubusercontent.com/AlexSwensen/unraid-community-apps/main/templates/sheafly.xml
    ```
 
-   Or copy [`templates/sheafly.xml`](templates/sheafly.xml) there yourself. The file name must start with `my-`.
+   The template is maintained in [AlexSwensen/unraid-community-apps](https://github.com/AlexSwensen/unraid-community-apps). The file name must start with `my-`.
 
 2. On the **Docker** tab, click **Add Container** and pick **sheafly** under **User templates** in the **Template** dropdown.
 3. Check the port and data path (default `/mnt/user/appdata/sheafly`), then click **Apply**.
