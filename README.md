@@ -57,7 +57,7 @@ Every release publishes a multi-arch image (amd64 and arm64) to `ghcr.io/alexswe
 
 ### Unraid
 
-This app is available to install in the unraid [Community Applications](https://ca.unraid.net/apps/sheafly-0g6xu8f06njcmj) plugin.
+This app is available to install in the Unraid [Community Applications](https://ca.unraid.net/apps/sheafly-0g6xu8f06njcmj) plugin.
 
 #### Unraid Manual Install
 
