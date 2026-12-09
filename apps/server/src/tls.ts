@@ -4,16 +4,18 @@ import {
   chmodSync,
   closeSync,
   existsSync,
+  fsyncSync,
   mkdtempSync,
   openSync,
   readFileSync,
   renameSync,
   rmSync,
-  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { isIP } from 'node:net';
+import type { Server } from 'node:https';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 function addressType(address: string): 'IP' | 'DNS' {
   if (isIP(address)) return 'IP';
@@ -42,6 +44,19 @@ function keyMatches(cert: X509Certificate, key: Buffer) {
   return expected.equals(actual);
 }
 
+function syncPath(path: string) {
+  const fd = openSync(path, 'r');
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function syncDirectory(path: string) {
+  if (process.platform !== 'win32') syncPath(path);
+}
+
 /** Reuses the local CA and replaces the server certificate when its address changes. */
 export function loadOrCreateTls(dataDir: string, address: string) {
   const type = addressType(address);
@@ -50,15 +65,12 @@ export function loadOrCreateTls(dataDir: string, address: string) {
   const serverKey = join(dataDir, 'tls.key');
   const serverCert = join(dataDir, 'tls.crt');
   const serverHost = join(dataDir, 'tls-host');
-  const lock = join(dataDir, '.tls-generation.lock');
-  let fd: number;
+  const lock = new DatabaseSync(join(dataDir, '.tls-lock.db'));
   try {
-    fd = openSync(lock, 'wx', 0o600);
+    lock.exec('PRAGMA busy_timeout = 10000; BEGIN IMMEDIATE');
   } catch (error) {
-    throw new Error(
-      `Could not acquire the HTTPS certificate lock at ${lock}. Check for another server instance or a stale lock.`,
-      { cause: error },
-    );
+    lock.close();
+    throw new Error('Could not acquire the HTTPS certificate lock.', { cause: error });
   }
 
   let temp: string | undefined;
@@ -66,10 +78,30 @@ export function loadOrCreateTls(dataDir: string, address: string) {
     temp = mkdtempSync(join(dataDir, '.tls-'));
     const caKeyExists = existsSync(caKey);
     const caCertExists = existsSync(caCert);
-    if (caKeyExists !== caCertExists)
+    if (caKeyExists && !caCertExists) {
+      const key = readFileSync(caKey);
+      let ca: X509Certificate;
+      try {
+        ca = new X509Certificate(key);
+      } catch (error) {
+        throw new Error('The local HTTPS CA certificate is missing. Restore it from backup.', {
+          cause: error,
+        });
+      }
+      if (!keyMatches(ca, key))
+        throw new Error(
+          'The local HTTPS CA key does not match its certificate. Restore it from backup.',
+        );
+      const cert = join(temp, 'recovered-ca.crt');
+      writeFileSync(cert, ca.toString());
+      syncPath(cert);
+      renameSync(cert, caCert);
+      syncDirectory(dataDir);
+    } else if (caKeyExists !== caCertExists) {
       throw new Error(
         'The local HTTPS CA key or certificate is missing. Restore both from backup.',
       );
+    }
     if (!caKeyExists) {
       const key = join(temp, 'ca.key');
       const cert = join(temp, 'ca.crt');
@@ -94,8 +126,13 @@ export function loadOrCreateTls(dataDir: string, address: string) {
         cert,
       ]);
       chmodSync(key, 0o600);
+      writeFileSync(key, Buffer.concat([readFileSync(key), readFileSync(cert)]), { mode: 0o600 });
+      syncPath(key);
       renameSync(key, caKey);
+      syncDirectory(dataDir);
+      syncPath(cert);
       renameSync(cert, caCert);
+      syncDirectory(dataDir);
     }
 
     const ca = new X509Certificate(readFileSync(caCert));
@@ -174,8 +211,34 @@ export function loadOrCreateTls(dataDir: string, address: string) {
     }
     return { key: readFileSync(serverKey), cert: readFileSync(serverCert) };
   } finally {
-    if (temp) rmSync(temp, { recursive: true, force: true });
-    closeSync(fd);
-    unlinkSync(lock);
+    try {
+      if (temp) rmSync(temp, { recursive: true, force: true });
+    } finally {
+      try {
+        lock.exec('ROLLBACK');
+      } finally {
+        lock.close();
+      }
+    }
   }
+}
+
+export function scheduleTlsRenewal(
+  server: Server,
+  dataDir: string,
+  address: string,
+  onError: (error: unknown) => void,
+) {
+  const timer = setInterval(
+    () => {
+      try {
+        server.setSecureContext(loadOrCreateTls(dataDir, address));
+      } catch (error) {
+        onError(error);
+      }
+    },
+    24 * 60 * 60 * 1000,
+  );
+  timer.unref();
+  return () => clearInterval(timer);
 }

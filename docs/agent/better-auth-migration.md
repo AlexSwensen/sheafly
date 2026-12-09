@@ -52,6 +52,9 @@ the configured `TLS_HOST`. Changing that host and restarting replaces the server
 keeps the CA, so devices that already trust it do not need to trust a new CA. For external TLS
 termination, `HTTPS_ENABLED=false` and `TRUST_PROXY=true` let the proxy provide HTTPS and the
 actual client IP. The proxy must replace forwarded headers and direct access to the server should be restricted.
+The server checks certificate renewal daily and reloads the TLS context without restarting; failed
+checks are logged and retried. Certificate generation uses a SQLite lock released on process exit,
+and the private CA file contains a recoverable copy of the public certificate.
 The browser must support Web Locks to coordinate authentication across tabs.
 
 The browser retains `notes.user` as the local data owner and uses `notes.session` as an offline

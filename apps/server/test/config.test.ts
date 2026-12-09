@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../src/config.ts';
 
 const VARS = [
@@ -34,6 +37,53 @@ describe('loadConfig', () => {
       if (saved[k] === undefined) delete process.env[k];
       else process.env[k] = saved[k];
     }
+  });
+
+  it('starts the standalone development server over HTTP by default', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'sheafly-dev-'));
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      DATA_DIR: dir,
+      HOST: '127.0.0.1',
+      PORT: '0',
+      AUTH_SECRET: 'a-test-secret-long-enough-for-better-auth',
+    };
+    delete env.HTTPS_ENABLED;
+    const child = spawn(
+      process.execPath,
+      [fileURLToPath(new URL('../../../scripts/dev-server.ts', import.meta.url))],
+      { env },
+    );
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGTERM');
+        await once(child, 'exit');
+      }
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const origin = await new Promise<string>((resolve, reject) => {
+      let output = '';
+      const timer = setTimeout(
+        () => reject(new Error(`Development server did not start: ${output}`)),
+        15000,
+      );
+      const fail = (error: Error) => {
+        clearTimeout(timer);
+        reject(error);
+      };
+      child.once('error', fail);
+      child.once('exit', () => fail(new Error(`Development server exited: ${output}`)));
+      child.stdout.on('data', (chunk: Buffer) => {
+        output += chunk.toString();
+        const match = output.match(/Server listening at (http:\/\/127\.0\.0\.1:\d+)/);
+        if (match) {
+          clearTimeout(timer);
+          resolve(match[1]);
+        }
+      });
+    });
+    const response = await fetch(`${origin}/api/health`);
+    assert.equal(response.status, 200);
   });
 
   it('uses safe defaults', () => {

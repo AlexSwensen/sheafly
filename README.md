@@ -52,7 +52,9 @@ The Docker image includes OpenSSL; non-Docker server installations need it avail
 
 The server certificate covers `TLS_HOST`, `localhost`, `127.0.0.1`, and `::1`. If the LAN address
 changes, update `TLS_HOST` and restart; Sheafly regenerates the server certificate using the same CA.
-Devices already trusting that CA do not need to repeat the trust setup. Changing the IP, hostname,
+Devices already trusting that CA do not need to repeat the trust setup. The server also renews the
+certificate automatically before it expires, without restarting. The local CA itself expires after
+10 years; replacing it requires devices to trust the new CA. Changing the IP, hostname,
 scheme, or port changes the browser origin: sync unsaved changes at the old URL first, because
 IndexedDB notes and pending edits do not move automatically.
 
@@ -150,6 +152,9 @@ npm run lint         # lint every workspace (oxlint)
 npm run format:check # check formatting (prettier)
 npm run format       # rewrite formatting (prettier)
 ```
+
+Development servers use HTTP by default so Vite can proxy API requests. `HTTPS_ENABLED=true` can
+override this for the standalone server; the Vite proxy must then be configured for HTTPS separately.
 
 To add a dependency to one app, target its workspace: `npm install <pkg> -w @sheafly/client`.
 

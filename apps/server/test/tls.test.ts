@@ -1,13 +1,17 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { X509Certificate } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { request } from 'node:https';
+import { createPrivateKey, X509Certificate } from 'node:crypto';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createServer, request } from 'node:https';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { TLSSocket } from 'node:tls';
+import { promisify } from 'node:util';
 import { openDb } from '@sheafly/db';
 import { buildApp } from '../src/app.ts';
-import { loadOrCreateTls } from '../src/tls.ts';
+import { loadOrCreateTls, scheduleTlsRenewal } from '../src/tls.ts';
 import { note } from './helpers.ts';
 
 describe('local HTTPS', () => {
@@ -40,6 +44,148 @@ describe('local HTTPS', () => {
     assert.throws(() => loadOrCreateTls(dir, '999.168.1.1'), /TLS_HOST/);
     writeFileSync(join(dir, 'tls-ca.crt'), 'incomplete');
     assert.throws(() => loadOrCreateTls(dir, 'localhost'), /CA key or certificate is missing/);
+  });
+
+  it('recovers a CA interrupted between publishing its key and certificate', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'sheafly-tls-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const first = loadOrCreateTls(dir, 'localhost');
+    const caPath = join(dir, 'tls-ca.crt');
+    const ca = readFileSync(caPath);
+    unlinkSync(caPath);
+    assert.deepEqual(loadOrCreateTls(dir, 'localhost'), first);
+    assert.deepEqual(readFileSync(caPath), ca);
+
+    const caKey = join(dir, 'tls-ca.key');
+    const legacyKey = createPrivateKey(readFileSync(caKey)).export({
+      type: 'pkcs8',
+      format: 'pem',
+    });
+    writeFileSync(caKey, legacyKey, { mode: 0o600 });
+    assert.deepEqual(loadOrCreateTls(dir, 'localhost'), first);
+    unlinkSync(caPath);
+    assert.throws(() => loadOrCreateTls(dir, 'localhost'), /Restore it from backup/);
+    assert.throws(() => readFileSync(caPath), /ENOENT/);
+  });
+
+  it('serializes concurrent generation and releases its lock when a process is killed', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'sheafly-tls-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const script = `
+      import { loadOrCreateTls } from ${JSON.stringify(new URL('../src/tls.ts', import.meta.url).href)};
+      import { createHash } from 'node:crypto';
+      const { cert } = loadOrCreateTls(process.argv[1], 'localhost');
+      console.log(createHash('sha256').update(cert).digest('hex'));
+    `;
+    const run = promisify(execFile);
+    const [first, second] = await Promise.all([
+      run(process.execPath, ['--input-type=module', '-e', script, dir]),
+      run(process.execPath, ['--input-type=module', '-e', script, dir]),
+    ]);
+    assert.equal(first.stdout, second.stdout);
+
+    const child = spawn(process.execPath, [
+      '--input-type=module',
+      '-e',
+      `import { DatabaseSync } from 'node:sqlite';
+       const db = new DatabaseSync(process.argv[1]);
+       db.exec('BEGIN IMMEDIATE');
+       console.log('locked');
+       setInterval(() => {}, 1000);`,
+      join(dir, '.tls-lock.db'),
+    ]);
+    t.after(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    });
+    const exited = once(child, 'exit');
+    assert.equal((await once(child.stdout, 'data'))[0].toString().trim(), 'locked');
+    child.kill('SIGKILL');
+    await exited;
+    writeFileSync(join(dir, '.tls-generation.lock'), 'stale');
+    assert.ok(loadOrCreateTls(dir, 'localhost').cert);
+  });
+
+  it('reloads a renewed certificate without restarting and retries failures', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'sheafly-tls-'));
+    const server = createServer(loadOrCreateTls(dir, 'localhost'), (_req, res) => res.end('ok'));
+    t.after(async () => {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+      rmSync(dir, { recursive: true, force: true });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const ca = readFileSync(join(dir, 'tls-ca.crt'));
+    const fingerprint = () =>
+      new Promise<string>((resolve, reject) => {
+        const req = request(
+          { hostname: '127.0.0.1', port: address.port, ca, agent: false },
+          (res) => {
+            assert.ok(res.socket instanceof TLSSocket);
+            const cert = res.socket.getPeerCertificate();
+            res.resume();
+            res.on('end', () => resolve(cert.fingerprint256));
+          },
+        );
+        req.on('error', reject);
+        req.end();
+      });
+    const first = await fingerprint();
+    const errors: unknown[] = [];
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const stop = scheduleTlsRenewal(server, dir, 'localhost', (error) => errors.push(error));
+    const keyPath = join(dir, 'tls-ca.key');
+    const key = readFileSync(keyPath);
+    unlinkSync(keyPath);
+    t.mock.timers.tick(24 * 60 * 60 * 1000);
+    assert.equal(errors.length, 1);
+    assert.equal(await fingerprint(), first);
+    writeFileSync(keyPath, key, { mode: 0o600 });
+    const csr = join(dir, 'short-lived.csr');
+    const extensions = join(dir, 'short-lived.cnf');
+    writeFileSync(extensions, 'subjectAltName=DNS:localhost,IP:127.0.0.1\n');
+    execFileSync('openssl', [
+      'req',
+      '-new',
+      '-key',
+      join(dir, 'tls.key'),
+      '-subj',
+      '/CN=Sheafly',
+      '-out',
+      csr,
+    ]);
+    execFileSync(
+      'openssl',
+      [
+        'x509',
+        '-req',
+        '-in',
+        csr,
+        '-CA',
+        join(dir, 'tls-ca.crt'),
+        '-CAkey',
+        keyPath,
+        '-set_serial',
+        '123',
+        '-days',
+        '1',
+        '-extfile',
+        extensions,
+        '-out',
+        join(dir, 'tls.crt'),
+      ],
+      { stdio: 'pipe' },
+    );
+    t.mock.timers.tick(24 * 60 * 60 * 1000);
+    stop();
+    unlinkSync(keyPath);
+    t.mock.timers.tick(24 * 60 * 60 * 1000);
+    assert.equal(errors.length, 1);
+    t.mock.timers.reset();
+    assert.notEqual(await fingerprint(), first);
   });
 
   it('serves signup and note sync over HTTPS trusted by the generated CA', async (t) => {
