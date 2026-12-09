@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, type LocalNote } from './lib/db';
-import { api, session, withAuthLock } from './lib/api';
+import { api, isCurrentSession, session, withAuthLock, type SessionIdentity } from './lib/api';
+import { pinWorkspace } from './lib/notes';
 import { syncEngine } from './lib/sync';
 import { searchIndex } from './lib/search';
 import { useHash, navigate } from './hooks/useHash';
@@ -17,19 +18,23 @@ import { DatabaseError } from './components/DatabaseError';
 
 const NO_NOTES: LocalNote[] = [];
 
-async function logout() {
+async function logout(identity: SessionIdentity) {
   try {
-    await withAuthLock(logoutLocked);
+    await withAuthLock(() => logoutLocked(identity));
   } catch (error) {
     alert(error instanceof Error ? error.message : String(error));
   }
 }
 
-async function logoutLocked() {
+async function logoutLocked(identity: SessionIdentity) {
+  if (!isCurrentSession(identity))
+    throw new Error('This workspace session has changed. Reload before logging out.');
   const unsynced = await db.notes.where('dirty').equals(1).count();
   if (
     unsynced &&
-    !confirm(`${unsynced} change(s) haven't synced yet and will be lost. Log out anyway?`)
+    !confirm(
+      `${unsynced} change(s) haven't synced yet. They will remain on this device until you sign in again. Log out?`,
+    )
   )
     return;
   try {
@@ -39,13 +44,15 @@ async function logoutLocked() {
     return;
   }
   syncEngine.stop();
-  session.clear();
-  await db.delete();
+  if (!isCurrentSession(identity))
+    throw new Error('This workspace session has changed. Reload before logging out.');
+  session.invalidate();
+  await db.transaction('rw', db.notes, db.meta, async () => {});
   window.location.hash = '';
   window.location.reload();
 }
 
-function Workspace() {
+function Workspace({ identity }: { identity: SessionIdentity }) {
   const hash = useHash();
   const [theme, toggleTheme] = useTheme();
   const [searchOpen, setSearchOpen] = useState(false);
@@ -71,9 +78,9 @@ function Workspace() {
       session.invalidate();
       window.location.reload();
     };
-    syncEngine.start();
+    syncEngine.start(identity);
     return () => syncEngine.stop();
-  }, []);
+  }, [identity]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -158,7 +165,7 @@ function Workspace() {
           onToggleTheme={toggleTheme}
           onNavigate={go}
           onSearch={() => setSearchOpen(true)}
-          onLogout={logout}
+          onLogout={() => logout(identity)}
           onClose={() => setSidebarOpen(false)}
           expanded={expanded}
           setExpanded={setExpanded}
@@ -189,7 +196,13 @@ function Workspace() {
 }
 
 /** Opens the local database before showing the workspace, so open failures get a recovery screen. */
-function LocalDataGate() {
+function LocalDataGate({
+  identity,
+  onChanged,
+}: {
+  identity: SessionIdentity;
+  onChanged: () => void;
+}) {
   const [state, setState] = useState<
     { status: 'opening' | 'ready' } | { status: 'error'; error: unknown }
   >({
@@ -199,20 +212,35 @@ function LocalDataGate() {
   useEffect(() => {
     let cancelled = false;
     db.open().then(
-      () => !cancelled && setState({ status: 'ready' }),
+      () => {
+        if (cancelled) return;
+        if (!isCurrentSession(identity)) return onChanged();
+        pinWorkspace(identity);
+        setState({ status: 'ready' });
+      },
       (error: unknown) => !cancelled && setState({ status: 'error', error }),
     );
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [identity, onChanged]);
 
   if (state.status === 'error') return <DatabaseError error={state.error} />;
-  return state.status === 'ready' ? <Workspace /> : null;
+  return state.status === 'ready' ? <Workspace identity={identity} /> : null;
 }
 
 export default function App() {
-  const [authed, setAuthed] = useState(() => session.active && !!session.user);
+  const [identity, setIdentity] = useState(() => session.identity);
+  const [changed, setChanged] = useState(false);
+  const onChanged = useCallback(() => setChanged(true), []);
+  useEffect(() => {
+    const check = () => {
+      if (identity ? !isCurrentSession(identity) : !!session.identity) onChanged();
+    };
+    window.addEventListener('storage', check);
+    check();
+    return () => window.removeEventListener('storage', check);
+  }, [identity, onChanged]);
   const authAvailable = window.isSecureContext && !!navigator.locks;
   return (
     <div className="flex flex-col h-full">
@@ -228,7 +256,19 @@ export default function App() {
         </div>
       )}
       <div className="flex-1 min-h-0">
-        {authAvailable && (authed ? <LocalDataGate /> : <Auth onAuthed={() => setAuthed(true)} />)}
+        {authAvailable &&
+          (changed ? (
+            <div role="alert" className="p-6 text-fg">
+              The session changed in another tab. Reload to continue.
+              <button className="link-btn ml-2" onClick={() => window.location.reload()}>
+                Reload
+              </button>
+            </div>
+          ) : identity ? (
+            <LocalDataGate identity={identity} onChanged={onChanged} />
+          ) : (
+            <Auth onAuthed={() => setIdentity(session.identity)} />
+          ))}
       </div>
     </div>
   );

@@ -119,6 +119,47 @@ describe('App', () => {
     expect(await db.notes.count()).toBe(1);
   });
 
+  it('keeps edits made while logout is in flight', async () => {
+    signIn();
+    await db.notes.add(makeNote({ id: 'page', title: 'Before', dirty: 0 }));
+    window.location.hash = '#/p/page';
+    let finishLogout!: (response: Response) => void;
+    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => (finishLogout = resolve)));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App />);
+    const title = await screen.findByDisplayValue('Before');
+    fireEvent.click(screen.getByRole('button', { name: /Log out/ }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith('/api/auth/logout', expect.anything()),
+    );
+    fireEvent.change(title, { target: { value: 'During logout' } });
+    finishLogout(jsonResponse({ success: true }));
+    await waitFor(() => expect(session.active).toBe(false));
+    await waitFor(async () =>
+      expect(await db.notes.get('page')).toMatchObject({ title: 'During logout', dirty: 1 }),
+    );
+    expect(session.user?.id).toBe('u1');
+  });
+
+  it('blocks stale logout and closes the workspace after another tab signs in', async () => {
+    signIn();
+    const alert = vi.fn();
+    vi.stubGlobal('alert', alert);
+    const fetchMock = vi.mocked(fetch);
+    render(<App />);
+    const logout = await screen.findByRole('button', { name: /Log out/ });
+    session.set({ id: 'u2', email: 'new@example.com' });
+    fireEvent.click(logout);
+    await waitFor(() =>
+      expect(alert).toHaveBeenCalledWith(expect.stringContaining('session has changed')),
+    );
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/auth/logout', expect.anything());
+    expect(session.user?.id).toBe('u2');
+    fireEvent(window, new StorageEvent('storage', { key: 'notes.session' }));
+    expect(await screen.findByText(/session changed in another tab/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Log out/ })).toBeNull();
+  });
+
   it('clears the session when the server rejects it', async () => {
     signIn();
     render(<App />);

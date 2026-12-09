@@ -7,6 +7,11 @@ const TOKEN_KEY = 'notes.token';
 const USER_KEY = 'notes.user';
 const SESSION_KEY = 'notes.session';
 
+export interface SessionIdentity {
+  userId: string;
+  generation: string;
+}
+
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -26,6 +31,11 @@ export const session = {
     const raw = localStorage.getItem(USER_KEY);
     return raw ? (JSON.parse(raw) as User) : null;
   },
+  get identity(): SessionIdentity | null {
+    const user = this.user;
+    const generation = this.generation;
+    return user && generation ? { userId: user.id, generation } : null;
+  },
   set(user: User) {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.setItem(USER_KEY, JSON.stringify(user));
@@ -40,6 +50,10 @@ export const session = {
     localStorage.removeItem(USER_KEY);
   },
 };
+
+export function isCurrentSession(identity: SessionIdentity): boolean {
+  return session.generation === identity.generation && session.user?.id === identity.userId;
+}
 
 export function withAuthLock<T>(callback: () => Promise<T>): Promise<T> {
   if (!window.isSecureContext || !navigator.locks)

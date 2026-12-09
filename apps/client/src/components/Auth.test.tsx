@@ -27,6 +27,36 @@ async function fillIn(email: string, password: string) {
 }
 
 describe('Auth', () => {
+  it('only removes preserved local notes after confirmation, while signed out', async () => {
+    session.set({ id: 'old', email: 'old@example.com' });
+    session.invalidate();
+    await db.notes.add(makeNote({ dirty: 1 }));
+    await setMeta('owner', 'old');
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    vi.stubGlobal('confirm', confirm);
+    mockApi(() => jsonResponse({}));
+    render(<Auth onAuthed={() => {}} />);
+    const button = screen.getByRole('button', { name: 'Remove local notes' });
+    fireEvent.click(button);
+    expect(await db.notes.count()).toBe(1);
+    fireEvent.click(button);
+    await waitFor(() => expect(session.user).toBeNull());
+    expect(await db.notes.count()).toBe(0);
+    expect(await getMeta('owner')).toBeUndefined();
+  });
+
+  it('does not remove local data if another tab signed in', async () => {
+    await db.notes.add(makeNote({ dirty: 1 }));
+    vi.stubGlobal('confirm', () => true);
+    mockApi(() => jsonResponse({}));
+    render(<Auth onAuthed={() => {}} />);
+    session.set({ id: 'other', email: 'other@example.com' });
+    fireEvent.click(screen.getByRole('button', { name: 'Remove local notes' }));
+    expect((await screen.findByRole('alert')).textContent).toMatch(/already signed in/);
+    expect(await db.notes.count()).toBe(1);
+    expect(session.user?.id).toBe('other');
+  });
+
   it('logs in, stores the session and reports success', async () => {
     const fetchMock = mockApi(() =>
       jsonResponse({ token: 'tok', user: { id: 'u1', email: 'a@example.com' } }),
@@ -178,8 +208,10 @@ describe('Auth', () => {
     expect(fetchMock.mock.calls.filter(([path]) => path === '/api/auth/login')).toHaveLength(1);
     finishFirst(jsonResponse({ user: { id: 'first', email: 'first@example.com' } }));
     expect((await within(second.container).findByRole('alert')).textContent).toMatch(
-      /different account/,
+      /already signed in/,
     );
+    expect(fetchMock.mock.calls.filter(([path]) => path === '/api/auth/login')).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([path]) => path === '/api/auth/logout')).toHaveLength(0);
     expect(await getMeta('owner')).toBe('first');
     expect(session.user?.id).toBe('first');
   });

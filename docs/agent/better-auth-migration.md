@@ -55,12 +55,20 @@ The browser must support Web Locks to coordinate authentication across tabs.
 The browser retains `notes.user` as the local data owner and uses `notes.session` as an offline
 session generation. Legacy `notes.token` is not used and is removed when a session is invalidated or
 a user signs in. IndexedDB also records its owner atomically; adopting ownerless data clears its
-sync cursor but preserves local changes. After expiration, a different account cannot sign in over that local data; sign
-back into the original account and explicitly log out to clear it. Sync also sends the cached owner
-ID so an account change in another tab cannot upload local edits to the wrong account.
+sync cursor but preserves local changes. Logout and session expiration preserve local notes,
+including unsynced changes. Sign back in as the same user to sync them, or explicitly choose
+“Remove local notes” on the sign-in screen to delete them before using another account. Sync also
+sends the cached owner ID so an account change in another tab cannot upload local edits to the wrong account.
 If the cached owner is missing but local data exists, the user must confirm the account before
 syncing; otherwise a previous client clearing its session could associate notes with the wrong user.
-An open workspace pins its original owner and discards sync responses after an account switch.
+An open workspace pins its owner and session generation, rejects stale writes and syncs, and
+requires a reload when another tab changes the session. Logout waits for already-started local
+writes before releasing the authentication lock. Editor changes are written immediately so an
+unmount cannot discard a pending debounce.
+
+The provider exposes a session ID and expiry alongside the public user. Event streams are bound to
+that session, close on logout or expiry, and revalidate before notifications and heartbeats so
+revocation by another server is observed.
 
 ## Future cleanup
 

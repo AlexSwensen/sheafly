@@ -12,7 +12,10 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext) {
       path,
       { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
       async (req, reply) => {
-        const result = await ctx.auth.handle(toAuthRequest(req, true), req.ip);
+        const request = toAuthRequest(req, true);
+        const current = path === '/api/auth/logout' ? await ctx.auth.getSession(request) : null;
+        const result = await ctx.auth.handle(request, req.ip);
+        if (result.ok && current) ctx.sse.closeSession(current.id);
         reply.code(result.status);
         for (const [key, value] of result.headers) {
           if (key !== 'set-cookie' && key !== 'content-length') reply.header(key, value);
@@ -25,8 +28,8 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext) {
   }
 
   app.get('/api/me', async (req, reply) => {
-    const user = await ctx.auth.getUser(toAuthRequest(req));
-    if (!user) return reply.code(401).send({ error: 'Unauthorized' });
-    return user;
+    const current = await ctx.auth.getSession(toAuthRequest(req));
+    if (!current) return reply.code(401).send({ error: 'Unauthorized' });
+    return current.user;
   });
 }

@@ -1,6 +1,13 @@
 import type { SyncRequest, SyncResponse } from '@sheafly/shared';
 import { db, getMeta, setMeta, stripLocal, type Note } from './db';
-import { api, ApiError, session, withAuthLock } from './api';
+import {
+  api,
+  ApiError,
+  isCurrentSession,
+  session,
+  withAuthLock,
+  type SessionIdentity,
+} from './api';
 import { uuid } from './uuid';
 
 export type SyncStatus = 'idle' | 'syncing' | 'offline' | 'error';
@@ -25,7 +32,7 @@ class SyncEngine {
   private queued = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private events: EventSource | null = null;
-  private ownerId: string | null = null;
+  private identity: SessionIdentity | null = null;
   private interval: ReturnType<typeof setInterval> | undefined;
   onUnauthorized: () => void = () => {};
   readonly clientId = getClientId();
@@ -48,10 +55,10 @@ class SyncEngine {
   }
 
   async sync(): Promise<void> {
-    const generation = session.generation;
-    if (!generation) return;
-    const ownerId = this.ownerId ?? session.user?.id;
-    if (!ownerId || session.user?.id !== ownerId)
+    const identity = this.identity ?? session.identity;
+    if (!identity) return;
+    const { userId: ownerId, generation } = identity;
+    if (!isCurrentSession(identity))
       return this.setStatus('error', 'The current session belongs to a different account');
     if (this.running) {
       this.queued = true;
@@ -96,6 +103,8 @@ class SyncEngine {
       clientId: this.clientId,
       changes: dirty.map(stripLocal),
     };
+    if (session.generation !== generation || session.user?.id !== ownerId)
+      throw new Error('The current session belongs to a different account');
     const res = await api<SyncResponse<Note['content']>>('/api/sync', req, ownerId);
     if (session.generation !== generation || session.user?.id !== ownerId)
       throw new Error('The current session belongs to a different account');
@@ -119,11 +128,11 @@ class SyncEngine {
     return res.more || dirty.length === BATCH;
   }
 
-  start() {
+  start(identity: SessionIdentity | null = session.identity) {
     this.stop();
-    this.ownerId = session.user?.id ?? null;
+    this.identity = identity;
     this.sync();
-    if (session.active) {
+    if (identity && isCurrentSession(identity)) {
       this.events = new EventSource(`/api/events?clientId=${this.clientId}`);
       this.events.addEventListener('change', () => this.schedule(100));
       this.events.addEventListener('open', () => this.schedule(100));
@@ -137,7 +146,7 @@ class SyncEngine {
   stop() {
     this.events?.close();
     this.events = null;
-    this.ownerId = null;
+    this.identity = null;
     clearInterval(this.interval);
     clearTimeout(this.timer);
     window.removeEventListener('online', this.handleOnline);

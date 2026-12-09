@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { AuthRequest, AuthResponse, ConfigResponse } from '@sheafly/shared';
 import { api, session, withAuthLock } from '../lib/api';
-import { claimLocalOwnership, localOwnership } from '../lib/db';
+import { claimLocalOwnership, db, localOwnership, resetLocalData } from '../lib/db';
 import { DatabaseError } from './DatabaseError';
 
 const labelClass = 'flex flex-col gap-1.5 text-[13px] text-muted';
@@ -29,6 +29,8 @@ export function Auth({ onAuthed }: { onAuthed: () => void }) {
     setError('');
     try {
       await withAuthLock(async () => {
+        if (session.active)
+          throw new Error('Another tab has already signed in. Reload to continue.');
         const owner = session.user;
         let local: Awaited<ReturnType<typeof localOwnership>>;
         try {
@@ -76,6 +78,30 @@ export function Auth({ onAuthed }: { onAuthed: () => void }) {
           ? 'Cannot reach the server. Check your connection.'
           : (err as Error).message,
       );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function clearLocalData() {
+    if (
+      !confirm(
+        'Remove all local notes from this device? Unsynced changes will be permanently lost.',
+      )
+    )
+      return;
+    setBusy(true);
+    setError('');
+    try {
+      await withAuthLock(async () => {
+        if (session.active)
+          throw new Error('Another tab has already signed in. Reload to continue.');
+        await resetLocalData();
+        await db.open();
+        session.clear();
+      });
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
     }
@@ -140,6 +166,9 @@ export function Auth({ onAuthed }: { onAuthed: () => void }) {
               : 'Already have an account? Log in'}
           </button>
         )}
+        <button type="button" className="link-btn" disabled={busy} onClick={clearLocalData}>
+          Remove local notes
+        </button>
       </form>
     </div>
   );

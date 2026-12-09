@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore, type DragEvent } from 'react';
 import type { LocalNote } from '../lib/db';
-import { createNote, moveNote, trashNote, updateNote } from '../lib/notes';
+import { createNote, moveNote, reportNoteError, trashNote, updateNote } from '../lib/notes';
 import { syncEngine } from '../lib/sync';
 import type { User } from '../lib/api';
 import { noteTitle } from '../lib/db';
@@ -74,9 +74,13 @@ export function Sidebar(props: Props) {
     });
 
   async function addPage(parentId: string | null) {
-    const id = await createNote(parentId);
-    if (parentId) setExpanded((s) => new Set(s).add(parentId));
-    onNavigate(`#/p/${id}`);
+    try {
+      const id = await createNote(parentId);
+      if (parentId) setExpanded((s) => new Set(s).add(parentId));
+      onNavigate(`#/p/${id}`);
+    } catch (error) {
+      reportNoteError(error);
+    }
   }
 
   function onDrop(e: DragEvent, parentId: string | null) {
@@ -85,9 +89,9 @@ export function Sidebar(props: Props) {
     setDragOver(null);
     const id = e.dataTransfer.getData('text/note-id');
     if (id)
-      moveNote(id, parentId).then(
-        (ok) => ok && parentId && setExpanded((s) => new Set(s).add(parentId)),
-      );
+      moveNote(id, parentId)
+        .then((ok) => ok && parentId && setExpanded((s) => new Set(s).add(parentId)))
+        .catch(reportNoteError);
   }
 
   function renderItem(note: LocalNote, depth: number) {
@@ -157,14 +161,18 @@ export function Sidebar(props: Props) {
             <button
               className={menuButton}
               onClick={async () => {
-                const id = await createNote(note.parentId, {
-                  title: note.title + ' (copy)',
-                  content: note.content,
-                  text: note.text,
-                  icon: note.icon,
-                });
-                onNavigate(`#/p/${id}`);
-                setMenuFor(null);
+                try {
+                  const id = await createNote(note.parentId, {
+                    title: note.title + ' (copy)',
+                    content: note.content,
+                    text: note.text,
+                    icon: note.icon,
+                  });
+                  onNavigate(`#/p/${id}`);
+                  setMenuFor(null);
+                } catch (error) {
+                  reportNoteError(error);
+                }
               }}
             >
               ⧉ Duplicate
@@ -172,7 +180,7 @@ export function Sidebar(props: Props) {
             <button
               className={menuButton}
               onClick={() => {
-                updateNote(note.id, { favorite: !note.favorite });
+                updateNote(note.id, { favorite: !note.favorite }).catch(reportNoteError);
                 setMenuFor(null);
               }}
             >
@@ -182,7 +190,7 @@ export function Sidebar(props: Props) {
               <button
                 className={menuButton}
                 onClick={() => {
-                  moveNote(note.id, null);
+                  moveNote(note.id, null).catch(reportNoteError);
                   setMenuFor(null);
                 }}
               >
@@ -192,9 +200,12 @@ export function Sidebar(props: Props) {
             <button
               className={`${menuButton} text-danger`}
               onClick={() => {
-                trashNote(note.id);
+                trashNote(note.id)
+                  .then(() => {
+                    if (note.id === currentId) onNavigate('#/');
+                  })
+                  .catch(reportNoteError);
                 setMenuFor(null);
-                if (note.id === currentId) onNavigate('#/');
               }}
             >
               🗑 Move to trash

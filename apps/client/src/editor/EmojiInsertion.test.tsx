@@ -5,6 +5,7 @@ import { NoteEditor } from './NoteEditor';
 import { db } from '../lib/db';
 import { syncEngine } from '../lib/sync';
 import { makeNote } from '../test/factories';
+import { setTestWorkspace } from '../test/setup';
 
 const editor = () => document.querySelector('.ProseMirror') as HTMLElement;
 
@@ -18,6 +19,7 @@ async function renderEditor() {
 }
 
 beforeEach(() => {
+  setTestWorkspace();
   vi.spyOn(syncEngine, 'schedule').mockImplementation(() => {});
 });
 

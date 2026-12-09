@@ -34,7 +34,12 @@ export function toAuthRequest(req: FastifyRequest, includeBody = false): Request
     if (Array.isArray(value)) for (const part of value) headers.append(key, part);
     else if (value !== undefined) headers.set(key, value);
   }
-  return new Request(new URL(req.url, `${req.protocol}://${req.host}`), {
+  const route = req.routeOptions.url;
+  if (!route) throw new Error('Authentication requires a matched route');
+  const url = new URL(route, `${req.protocol}://${req.host}`);
+  const query = req.url.indexOf('?');
+  if (query !== -1) url.search = req.url.slice(query);
+  return new Request(url, {
     method: includeBody ? req.method : 'GET',
     headers,
     ...(includeBody && req.method === 'POST' ? { body: JSON.stringify(req.body ?? {}) } : {}),
@@ -70,15 +75,16 @@ export function buildApp(opts: AppOptions) {
     auth,
     sse,
     async requireUser(req, reply) {
-      const userId = (await auth.getUser(toAuthRequest(req)))?.id ?? null;
+      const userId = (await auth.getSession(toAuthRequest(req)))?.user.id ?? null;
       if (!userId) reply.code(401).send({ error: 'Unauthorized' });
       return userId;
     },
   };
 
   app.addHook('onRequest', async (req, reply) => {
-    const path = req.url.split('?')[0];
+    const path = req.routeOptions.url;
     if (
+      path &&
       (path.startsWith('/api/auth/') ||
         path === '/api/me' ||
         path === '/api/sync' ||

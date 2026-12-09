@@ -3,8 +3,14 @@ export interface AuthUser {
   email: string;
 }
 
+export interface AuthSession {
+  id: string;
+  user: AuthUser;
+  expiresAt: number;
+}
+
 export interface AuthProvider {
   signupOpen(): Promise<boolean>;
   handle(request: Request, ip: string): Promise<Response>;
-  getUser(request: Request): Promise<AuthUser | null>;
+  getSession(request: Request): Promise<AuthSession | null>;
 }

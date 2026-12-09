@@ -91,12 +91,16 @@ export function createAuthProvider(options: {
 
   const provider: AuthProvider = {
     signupOpen: () => db.exclusive(signupOpen),
-    async getUser(request) {
+    async getSession(request) {
       const current = await forRequest(request).api.getSession({ headers: request.headers });
       if (!current) return null;
       const existing = db.userById(current.user.id);
       if (!existing) throw new Error('Authenticated user has no corresponding notes owner');
-      return { id: existing.id, email: existing.email };
+      return {
+        id: current.session.id,
+        user: { id: existing.id, email: existing.email },
+        expiresAt: current.session.expiresAt.getTime(),
+      };
     },
     async handle(request, ip) {
       const path = new URL(request.url).pathname;
@@ -200,8 +204,8 @@ export function createAuthProvider(options: {
   };
   return {
     ...provider,
-    getUser(request) {
-      return db.exclusive(() => provider.getUser(request));
+    getSession(request) {
+      return db.exclusive(() => provider.getSession(request));
     },
     async handle(request, ip) {
       return db.exclusive(async () => {

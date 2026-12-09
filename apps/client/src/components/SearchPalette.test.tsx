@@ -6,6 +6,7 @@ import { db, type LocalNote } from '../lib/db';
 import { searchIndex } from '../lib/search';
 import { syncEngine } from '../lib/sync';
 import { makeNote } from '../test/factories';
+import { setTestWorkspace } from '../test/setup';
 
 function renderPalette(notes: LocalNote[]) {
   searchIndex.update(notes);
@@ -26,6 +27,7 @@ const options = () => screen.queryAllByRole('option');
 const selected = () => options().find((o) => o.getAttribute('aria-selected') === 'true');
 
 beforeEach(() => {
+  setTestWorkspace();
   vi.spyOn(syncEngine, 'schedule').mockImplementation(() => {});
 });
 

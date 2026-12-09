@@ -26,6 +26,9 @@ docker compose up -d --build
 
 Open http://localhost:3000 and create your account. After you've signed up, set `ALLOW_SIGNUP: "false"` in `docker-compose.yml` and run `docker compose up -d` so nobody else can register.
 
+Some Docker bridge configurations do not preserve the loopback address, so this URL may load but
+reject authentication. In that case, use the HTTPS setup below, even on the Docker host.
+
 Data (the SQLite DB and the auth signing key) is stored in the `notes-data` volume. Back it up by copying `/data` from the container.
 
 ### Using it on your other devices
@@ -55,11 +58,16 @@ headers supplied by clients.
 | `TRUST_PROXY`   | `false`                              | Set `true` behind a trusted reverse proxy for HTTPS cookies and real client IP rate limits         |
 | `PUID` / `PGID` | `1000` / `1000`                      | User and group the server runs as. `/data` is chowned to them on start (use `99`/`100` on Unraid). |
 
-When upgrading from the legacy authentication system, stop the server and back up all of `/data`
-first. Existing users must
+Before upgrading from the legacy authentication system, sync every device at its existing URL,
+then stop the server and back up all of `/data`. IndexedDB is specific to the exact scheme,
+hostname and port: notes and pending edits stored at an old HTTP URL will not appear at the new
+HTTPS URL, and the upgraded server does not allow remote HTTP sync. Existing users must
 sign in again with their current password; their password hash is upgraded on successful login.
-Local notes remain on the device. Rolling back requires the backup and separate recovery of
+Local notes remain on the device at their original URL. Rolling back requires the backup and separate recovery of
 subsequent changes.
+
+Logging out preserves local notes and unsynced changes. Sign back in with the same account to sync
+them, or choose **Remove local notes** on the sign-in screen to erase them before switching accounts.
 
 ### Prebuilt images and Unraid
 

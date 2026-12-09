@@ -31,6 +31,16 @@ afterEach(() => {
 });
 
 describe('syncEngine.sync', () => {
+  it('does not start a stale workspace after the same account signs in again', async () => {
+    const identity = session.identity!;
+    session.set({ id: 'u1', email: 'a@example.com' });
+    const { fetchMock } = mockServer(() => empty());
+    syncEngine.start(identity);
+    await syncEngine.sync();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(syncEngine.status).toBe('error');
+  });
+
   it('does nothing when signed out', async () => {
     session.clear();
     const { fetchMock } = mockServer(() => empty());

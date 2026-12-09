@@ -7,6 +7,7 @@ import { db, type LocalNote } from '../lib/db';
 import { syncEngine } from '../lib/sync';
 import { useNoteTree } from '../hooks/useNoteTree';
 import { makeNote } from '../test/factories';
+import { setTestWorkspace } from '../test/setup';
 
 type Overrides = Partial<ComponentProps<typeof Sidebar>>;
 
@@ -50,6 +51,7 @@ async function renderSidebar(
 const row = (title: string) => screen.getByText(title).closest('[draggable]') as HTMLElement;
 
 beforeEach(() => {
+  setTestWorkspace();
   vi.spyOn(syncEngine, 'schedule').mockImplementation(() => {});
 });
 

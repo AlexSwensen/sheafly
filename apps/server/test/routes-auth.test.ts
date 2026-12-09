@@ -216,8 +216,42 @@ describe('cookie session protections', () => {
         headers: { host },
         payload: { email: 'a@example.com', password: 'password123' },
       });
+
       assert.equal(response.statusCode, 403);
     }
+  });
+
+  it('rejects normalized protected routes over remote HTTP', async () => {
+    const app = makeApp();
+    const cookie = await signup(app);
+    const owner = (await app.inject({ url: '/api/me', headers: { cookie } })).json().id;
+    for (const [method, url] of [
+      ['GET', '/api/%6de'],
+      ['POST', '/api/%73ync'],
+      ['POST', '/api/%61uth/logout'],
+    ] as const) {
+      const response = await app.inject({
+        method,
+        url,
+        remoteAddress: '192.0.2.1',
+        headers: { host: 'notes.example.com', cookie, 'x-sheafly-user': owner },
+        ...(method === 'POST' ? { payload: { changes: [] } } : {}),
+      });
+      assert.equal(response.statusCode, 403, url);
+    }
+    const local = await app.inject({
+      method: 'POST',
+      url: '/api/%73ync',
+      headers: { cookie, 'x-sheafly-user': owner },
+      payload: { changes: [] },
+    });
+    assert.equal(local.statusCode, 200);
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/%61uth/login',
+      payload: { email: 'a@example.com', password: 'password123' },
+    });
+    assert.equal(login.statusCode, 200);
   });
 
   it('marks HTTPS cookies secure behind a trusted proxy', async () => {

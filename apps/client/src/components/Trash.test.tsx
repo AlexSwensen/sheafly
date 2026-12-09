@@ -5,6 +5,7 @@ import { Trash } from './Trash';
 import { db, type LocalNote } from '../lib/db';
 import { syncEngine } from '../lib/sync';
 import { makeNote } from '../test/factories';
+import { setTestWorkspace } from '../test/setup';
 
 async function renderTrash(notes: LocalNote[]) {
   await db.notes.bulkAdd(notes);
@@ -16,6 +17,7 @@ async function renderTrash(notes: LocalNote[]) {
 }
 
 beforeEach(() => {
+  setTestWorkspace();
   vi.spyOn(syncEngine, 'schedule').mockImplementation(() => {});
 });
 

@@ -5,8 +5,10 @@ import { Home } from './Home';
 import { db } from '../lib/db';
 import { syncEngine } from '../lib/sync';
 import { makeNote } from '../test/factories';
+import { setTestWorkspace } from '../test/setup';
 
 beforeEach(() => {
+  setTestWorkspace();
   vi.spyOn(syncEngine, 'schedule').mockImplementation(() => {});
 });
 

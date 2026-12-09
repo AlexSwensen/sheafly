@@ -52,16 +52,18 @@ export function registerSyncRoutes(app: FastifyInstance, ctx: AppContext) {
     if (!changes.every(isValidNote))
       return reply.code(400).send({ error: 'Invalid note in changes' });
 
-    return db.exclusive(() => {
+    const result = await db.exclusive(() => {
       const applied = changes.length ? db.applyChanges(userId, changes) : 0;
       // Fetch one extra row to find out whether there is another page.
       const pulled = db.changesSince(userId, since, PULL_LIMIT + 1);
       const more = pulled.length > PULL_LIMIT;
       if (more) pulled.length = PULL_LIMIT;
       const seq = more ? pulled[pulled.length - 1].seq : Math.max(since, db.currentSeq());
-      if (applied) sse.broadcast(userId, String(body.clientId ?? ''), db.currentSeq());
       const res: SyncResponse = { seq, more, changes: pulled.map(({ seq: _s, ...n }) => n) };
-      return res;
+      return { res, broadcastSeq: applied ? db.currentSeq() : null };
     });
+    if (result.broadcastSeq !== null)
+      await sse.broadcast(userId, String(body.clientId ?? ''), result.broadcastSeq);
+    return result.res;
   });
 }
