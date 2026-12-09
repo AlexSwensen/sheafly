@@ -1,100 +1,156 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
-import { hashPassword, verifyPassword } from '../src/auth/password.ts';
-import { createTokenService } from '../src/auth/tokens.ts';
-import { createRateLimiter } from '../src/auth/rate-limit.ts';
+import { createHash, randomBytes, scryptSync } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, readFileSync, rmSync, rmdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { openDb } from '@sheafly/db';
+import { makeApp, note, sync } from './helpers.ts';
 
-describe('password hashing', () => {
-  it('produces a salted scrypt hash that verifies', async () => {
-    const hash = await hashPassword('correct horse');
-    assert.match(hash, /^scrypt\$[\w-]+\$[\w-]+$/);
-    assert.equal(await verifyPassword('correct horse', hash), true);
-    assert.equal(await verifyPassword('wrong horse', hash), false);
-  });
+function legacyHash(password: string) {
+  const salt = randomBytes(16);
+  return `scrypt$${salt.toString('base64url')}$${scryptSync(password, salt, 64).toString('base64url')}`;
+}
 
-  it('uses a fresh salt for every hash', async () => {
-    assert.notEqual(await hashPassword('same'), await hashPassword('same'));
-  });
-
-  it('rejects malformed or foreign hashes', async () => {
-    for (const stored of ['', 'plain', 'bcrypt$abc$def', 'scrypt$$', 'scrypt$c2FsdA']) {
-      assert.equal(await verifyPassword('anything', stored), false, stored);
-    }
-  });
-});
-
-describe('tokens', () => {
-  const tokens = createTokenService('secret');
-
-  it('round-trips the user id', () => {
-    assert.equal(tokens.verify(tokens.issue('user-1')), 'user-1');
-  });
-
-  it('rejects missing and malformed tokens', () => {
-    for (const t of [undefined, '', 'abc', '.sig', 'payload.', 'a.b.c']) {
-      assert.equal(tokens.verify(t), null, String(t));
-    }
-  });
-
-  it('rejects tokens signed with another secret', () => {
-    assert.equal(tokens.verify(createTokenService('other').issue('user-1')), null);
-  });
-
-  it('rejects tampered payloads', () => {
-    const [, sig] = tokens.issue('user-1').split('.');
-    const forged = Buffer.from(JSON.stringify({ sub: 'admin', exp: Date.now() + 1e9 })).toString(
-      'base64url',
+describe('legacy authentication migration', () => {
+  it('migrates an existing database, preserves notes and upgrades only after a successful login', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'sheafly-auth-'));
+    const file = join(dir, 'notes.db');
+    const initial = readFileSync(
+      new URL('../../../packages/db/drizzle/20261102192822_init/migration.sql', import.meta.url),
+      'utf8',
     );
-    assert.equal(tokens.verify(`${forged}.${sig}`), null);
+    const sqlite = new DatabaseSync(file);
+    sqlite.exec(initial);
+    sqlite.exec(
+      'CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY, hash TEXT NOT NULL, created_at NUMERIC, name TEXT, applied_at TEXT)',
+    );
+    sqlite
+      .prepare('INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES (?, ?, ?)')
+      .run(
+        createHash('sha256').update(initial).digest('hex'),
+        1793647702000,
+        '20261102192822_init',
+      );
+    const oldHash = legacyHash('password123');
+    sqlite
+      .prepare('INSERT INTO users VALUES (?, ?, ?, ?)')
+      .run('legacy-id', 'Ada@Example.c', oldHash, 1234);
+    sqlite
+      .prepare(
+        "INSERT INTO notes (id, user_id, title, created_at, updated_at, seq) VALUES ('n1', 'legacy-id', 'kept', 1, 1, 1)",
+      )
+      .run();
+    sqlite.close();
+    const db = openDb(file);
+    t.after(() => {
+      db.raw.close();
+      for (const suffix of ['', '-wal', '-shm']) rmSync(file + suffix, { force: true });
+      rmdirSync(dir);
+    });
+    const app = makeApp({ db, allowSignup: false });
+    t.after(() => app.close());
+    const before = db.raw
+      .prepare("SELECT password FROM account WHERE user_id = 'legacy-id'")
+      .get()!;
+    assert.equal(before.password, oldHash);
+    assert.equal(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/auth/login',
+          payload: { email: 'ada@example.c', password: 'wrong' },
+        })
+      ).statusCode,
+      401,
+    );
+    assert.equal(db.userById('legacy-id')?.passwordHash, oldHash);
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { email: ' ADA@EXAMPLE.C ', password: 'password123' },
+    });
+    assert.equal(login.statusCode, 200, login.body);
+    assert.deepEqual(login.json().user, { id: 'legacy-id', email: 'Ada@Example.c' });
+    const nativeHash = db.raw
+      .prepare("SELECT password FROM account WHERE user_id = 'legacy-id'")
+      .get()!.password;
+    assert.equal(typeof nativeHash, 'string');
+    assert.notEqual(nativeHash, oldHash);
+    assert.equal(db.userById('legacy-id')?.passwordHash, 'retired');
+    const cookie = (login.headers['set-cookie'] as string[])[0].split(';')[0];
+    const result = await sync(app, cookie, { since: 0, changes: [note('n2', 2)] });
+    assert.equal(result.statusCode, 200);
+    assert.deepEqual(
+      result.json().changes.map((n: { id: string }) => n.id),
+      ['n1', 'n2'],
+    );
+    const restarted = makeApp({ db, allowSignup: false });
+    t.after(() => restarted.close());
+    assert.equal(
+      db.raw.prepare("SELECT password FROM account WHERE user_id = 'legacy-id'").get()!.password,
+      nativeHash,
+    );
+    const second = await restarted.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { email: 'ada@example.c', password: 'password123' },
+    });
+    assert.equal(second.statusCode, 200, second.body);
   });
 
-  it('rejects correctly signed payloads with the wrong shape', () => {
-    const signed = (payload: string) => {
-      const body = Buffer.from(payload).toString('base64url');
-      return `${body}.${createHmac('sha256', 'secret').update(body).digest('base64url')}`;
-    };
-    assert.equal(tokens.verify(signed(JSON.stringify({ sub: 'u', exp: Date.now() + 1e9 }))), 'u');
-    assert.equal(tokens.verify(signed(JSON.stringify({ sub: 1, exp: Date.now() + 1e9 }))), null);
-    assert.equal(tokens.verify(signed(JSON.stringify({ sub: 'u', exp: 'never' }))), null);
-    assert.equal(tokens.verify(signed('not json')), null);
+  it('creates native credentials and an owner row for new users', async () => {
+    const db = openDb(':memory:');
+    const app = makeApp({ db });
+    const signup = await app.inject({
+      method: 'POST',
+      url: '/api/auth/signup',
+      payload: { email: 'new@example.com', password: 'password123' },
+    });
+    assert.equal(signup.statusCode, 200, signup.body);
+    const id = signup.json().user.id as string;
+    const credential = db.raw.prepare('SELECT password FROM account WHERE user_id = ?').get(id)!;
+    assert.equal(typeof credential.password, 'string');
+    assert.doesNotMatch(credential.password as string, /^scrypt\$/);
+    assert.equal(db.userById(id)?.passwordHash, 'retired');
+    const cookie = (signup.headers['set-cookie'] as string[])[0].split(';')[0];
+    assert.equal((await sync(app, cookie, { changes: [note('new-note', 1)] })).statusCode, 200);
+    await app.close();
+    db.raw.close();
   });
 
-  it('expires after 90 days', (t) => {
-    t.mock.timers.enable({ apis: ['Date'], now: 0 });
-    const token = tokens.issue('user-1');
-    t.mock.timers.tick(89 * 24 * 60 * 60 * 1000);
-    assert.equal(tokens.verify(token), 'user-1');
-    t.mock.timers.tick(2 * 24 * 60 * 60 * 1000);
-    assert.equal(tokens.verify(token), null);
-  });
-});
-
-describe('rate limiter', () => {
-  it('allows 20 attempts per IP, then blocks', () => {
-    const limited = createRateLimiter();
-    for (let i = 0; i < 20; i++) assert.equal(limited('1.1.1.1'), false, `attempt ${i + 1}`);
-    assert.equal(limited('1.1.1.1'), true);
-    assert.equal(limited('2.2.2.2'), false);
-  });
-
-  it('resets after the 15 minute window', (t) => {
-    t.mock.timers.enable({ apis: ['Date'], now: 0 });
-    const limited = createRateLimiter();
-    for (let i = 0; i < 21; i++) limited('ip');
-    assert.equal(limited('ip'), true);
-    t.mock.timers.tick(15 * 60 * 1000 + 1);
-    assert.equal(limited('ip'), false);
-  });
-
-  it('forgets expired entries once it tracks many IPs', (t) => {
-    t.mock.timers.enable({ apis: ['Date'], now: 0 });
-    const limited = createRateLimiter();
-    for (let i = 0; i < 20; i++) limited('busy');
-    for (let i = 0; i <= 10_000; i++) limited(`ip-${i}`);
-    t.mock.timers.tick(15 * 60 * 1000 + 1);
-    // Triggers the sweep; "busy" starts a fresh window afterwards.
-    assert.equal(limited('trigger'), false);
-    assert.equal(limited('busy'), false);
+  it('rolls back a failed credential insert and permits first signup to be retried', async () => {
+    const db = openDb(':memory:');
+    const app = makeApp({ db, allowSignup: false });
+    db.raw.exec(`
+      CREATE TRIGGER reject_test_account BEFORE INSERT ON account
+      BEGIN SELECT RAISE(FAIL, 'injected credential failure'); END;
+    `);
+    const payload = { email: 'new@example.com', password: 'password123' };
+    const signup = app.inject({ method: 'POST', url: '/api/auth/signup', payload });
+    const deadline = Date.now() + 2000;
+    while (!db.raw.isTransaction && Date.now() < deadline)
+      await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(db.raw.isTransaction, true);
+    const unrelated = db.exclusive(() =>
+      db.raw.prepare("INSERT INTO meta (key, value) VALUES ('test.unrelated', 'kept')").run(),
+    );
+    const failed = await signup;
+    await unrelated;
+    assert.notEqual(failed.statusCode, 200);
+    assert.equal(
+      db.raw.prepare("SELECT value FROM meta WHERE key = 'test.unrelated'").get()!.value,
+      'kept',
+    );
+    assert.equal(db.userCount(), 0);
+    assert.equal(db.raw.prepare('SELECT COUNT(*) AS n FROM user').get()!.n, 0);
+    assert.equal(db.raw.prepare('SELECT COUNT(*) AS n FROM account').get()!.n, 0);
+    assert.equal((await app.inject({ url: '/api/config' })).json().allowSignup, true);
+    db.raw.exec('DROP TRIGGER reject_test_account');
+    const retry = await app.inject({ method: 'POST', url: '/api/auth/signup', payload });
+    assert.equal(retry.statusCode, 200, retry.body);
+    await app.close();
+    db.raw.close();
   });
 });

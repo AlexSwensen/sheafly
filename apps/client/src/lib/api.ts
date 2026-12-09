@@ -1,9 +1,16 @@
 import type { User } from '@sheafly/shared';
+import { uuid } from './uuid';
 
 export type { User };
 
 const TOKEN_KEY = 'notes.token';
 const USER_KEY = 'notes.user';
+const SESSION_KEY = 'notes.session';
+
+export interface SessionIdentity {
+  userId: string;
+  generation: string;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -14,31 +21,62 @@ export class ApiError extends Error {
 }
 
 export const session = {
-  get token() {
-    return localStorage.getItem(TOKEN_KEY);
+  get active() {
+    return !!this.generation;
+  },
+  get generation() {
+    return localStorage.getItem(SESSION_KEY);
   },
   get user(): User | null {
     const raw = localStorage.getItem(USER_KEY);
     return raw ? (JSON.parse(raw) as User) : null;
   },
-  set(token: string, user: User) {
-    localStorage.setItem(TOKEN_KEY, token);
+  get identity(): SessionIdentity | null {
+    const user = this.user;
+    const generation = this.generation;
+    return user && generation ? { userId: user.id, generation } : null;
+  },
+  set(user: User) {
+    localStorage.removeItem(TOKEN_KEY);
     localStorage.setItem(USER_KEY, JSON.stringify(user));
+    localStorage.setItem(SESSION_KEY, uuid());
+  },
+  invalidate() {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(SESSION_KEY);
   },
   clear() {
-    localStorage.removeItem(TOKEN_KEY);
+    this.invalidate();
     localStorage.removeItem(USER_KEY);
   },
 };
 
-export async function api<T>(path: string, body?: unknown): Promise<T> {
+export function isCurrentSession(identity: SessionIdentity): boolean {
+  return session.generation === identity.generation && session.user?.id === identity.userId;
+}
+
+export function withAuthLock<T>(callback: () => Promise<T>): Promise<T> {
+  if (!window.isSecureContext || !navigator.locks)
+    throw new Error('Authentication requires HTTPS and a browser that supports Web Locks.');
+  return navigator.locks.request('notes.auth', callback);
+}
+
+export async function api<T>(
+  path: string,
+  body?: unknown,
+  expectedUserId?: string,
+  signal?: AbortSignal,
+): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (session.token) headers.Authorization = `Bearer ${session.token}`;
+  const ownerId = expectedUserId ?? session.user?.id;
+  if (path === '/api/sync' && ownerId) headers['X-Sheafly-User'] = ownerId;
   const res = await fetch(path, {
     method: body === undefined ? 'GET' : 'POST',
     headers,
+    credentials: 'same-origin',
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new ApiError(res.status, data.error ?? `Request failed (${res.status})`);

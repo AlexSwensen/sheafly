@@ -3,6 +3,8 @@ import type { ServerResponse } from 'node:http';
 interface Stream {
   res: ServerResponse;
   clientId: string;
+  sessionId: string;
+  validate: () => Promise<boolean>;
 }
 
 /**
@@ -21,11 +23,20 @@ export function createSseHub() {
     },
 
     /** Notifies all of a user's streams except the one that made the change. */
-    broadcast(userId: string, originClientId: string, seq: number) {
-      for (const s of streams.get(userId) ?? []) {
-        if (s.clientId === originClientId) continue;
-        s.res.write(`event: change\ndata: ${JSON.stringify({ seq })}\n\n`);
-      }
+    async broadcast(userId: string, originClientId: string, seq: number) {
+      await Promise.all(
+        [...(streams.get(userId) ?? [])].map(async (s) => {
+          if (s.clientId === originClientId || s.res.destroyed || s.res.writableEnded) return;
+          if (!(await s.validate())) return s.res.end();
+          if (!s.res.destroyed && !s.res.writableEnded)
+            s.res.write(`event: change\ndata: ${JSON.stringify({ seq })}\n\n`);
+        }),
+      );
+    },
+
+    closeSession(sessionId: string) {
+      for (const set of streams.values())
+        for (const stream of set) if (stream.sessionId === sessionId) stream.res.end();
     },
 
     closeAll() {

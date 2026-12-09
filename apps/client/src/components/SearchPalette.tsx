@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { LocalNote } from '../lib/db';
 import { searchIndex, snippet } from '../lib/search';
-import { createNote } from '../lib/notes';
+import { createNote, reportNoteError } from '../lib/notes';
 import { Highlight } from './Highlight';
 import { noteTitle } from '../lib/db';
 
@@ -44,8 +44,12 @@ export function SearchPalette({ notes, byId, onNavigate, onClose }: Props) {
   };
 
   const createFromQuery = async () => {
-    const id = await createNote(null, { title: query.trim() });
-    open(id);
+    try {
+      const id = await createNote(null, { title: query.trim() });
+      open(id);
+    } catch (error) {
+      reportNoteError(error);
+    }
   };
 
   const path = (n: LocalNote) => {

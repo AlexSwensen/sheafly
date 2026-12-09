@@ -7,12 +7,10 @@ import TaskItem from '@tiptap/extension-task-item';
 import Highlight from '@tiptap/extension-highlight';
 import { useEffect, useRef, useState } from 'react';
 import type { LocalNote } from '../lib/db';
-import { updateNote } from '../lib/notes';
+import { reportNoteError, updateNote } from '../lib/notes';
 import { SlashCommand } from './SlashCommand';
 import { EmojiSuggestion } from './EmojiSuggestion';
 import { EmojiPicker } from '../components/EmojiPicker';
-
-const SAVE_DELAY = 400;
 
 const markButton = (active: boolean) =>
   `min-w-[30px] h-7 px-1.5 rounded text-sm ${active ? 'text-accent bg-accent/12' : 'hover:bg-hover'}`;
@@ -26,8 +24,7 @@ export function NoteEditor({
   focusSignal: number;
   editable?: boolean;
 }) {
-  const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const flush = useRef<() => void>(() => {});
+  const pending = useRef(0);
   // Serialized doc as last loaded/saved; used to ignore no-op updates (e.g. schema normalization on load).
   const baseline = useRef<string | null>(null);
   // The note.content we last applied or saved, to detect genuinely remote changes.
@@ -54,34 +51,27 @@ export function NoteEditor({
       baseline.current = JSON.stringify(editor.getJSON());
     },
     onUpdate: ({ editor }) => {
-      const save = () => {
-        saveTimer.current = undefined;
-        flush.current = () => {};
-        const content = editor.getJSON();
-        const serialized = JSON.stringify(content);
-        if (serialized === baseline.current) return;
-        baseline.current = serialized;
-        knownContent.current = serialized;
-        updateNote(note.id, { content, text: editor.getText({ blockSeparator: '\n' }) });
-      };
-      flush.current = save;
-      clearTimeout(saveTimer.current);
-      saveTimer.current = setTimeout(save, SAVE_DELAY);
+      const content = editor.getJSON();
+      const serialized = JSON.stringify(content);
+      if (serialized === baseline.current) return;
+      baseline.current = serialized;
+      knownContent.current = serialized;
+      pending.current++;
+      updateNote(note.id, { content, text: editor.getText({ blockSeparator: '\n' }) }).then(
+        () => {
+          pending.current--;
+        },
+        (error: unknown) => {
+          pending.current--;
+          reportNoteError(error);
+        },
+      );
     },
   });
 
-  // Save pending edits when switching notes / unmounting.
-  useEffect(
-    () => () => {
-      clearTimeout(saveTimer.current);
-      flush.current();
-    },
-    [],
-  );
-
   // Apply changes that arrived from other devices.
   useEffect(() => {
-    if (!editor || saveTimer.current) return;
+    if (!editor || pending.current) return;
     const incoming = JSON.stringify(note.content ?? null);
     if (incoming === knownContent.current) return;
     knownContent.current = incoming;

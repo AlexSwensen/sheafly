@@ -22,8 +22,18 @@ function mockServer(handler: Handler) {
 const empty = (seq = 0) => jsonResponse({ seq, more: false, changes: [] });
 
 beforeEach(() => {
-  session.set('token', { id: 'u1', email: 'a@example.com' });
+  session.set({ id: 'u1', email: 'a@example.com' });
   syncEngine.onUnauthorized = () => {};
+  vi.stubGlobal(
+    'EventSource',
+    class {
+      addEventListener() {}
+      close() {}
+    },
+  );
+  const sync = vi.spyOn(syncEngine, 'sync').mockResolvedValue();
+  syncEngine.start();
+  sync.mockRestore();
 });
 
 afterEach(() => {
@@ -31,6 +41,16 @@ afterEach(() => {
 });
 
 describe('syncEngine.sync', () => {
+  it('does not start a stale workspace after the same account signs in again', async () => {
+    const identity = session.identity!;
+    session.set({ id: 'u1', email: 'a@example.com' });
+    const { fetchMock } = mockServer(() => empty());
+    syncEngine.start(identity);
+    await syncEngine.sync();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(syncEngine.status).toBe('error');
+  });
+
   it('does nothing when signed out', async () => {
     session.clear();
     const { fetchMock } = mockServer(() => empty());
@@ -75,6 +95,39 @@ describe('syncEngine.sync', () => {
     await syncEngine.sync();
     expect(await db.notes.get('remote')).toMatchObject({ title: 'From another device', dirty: 0 });
   });
+
+  it('does not apply a sync response after the account changes', async () => {
+    await db.notes.add(makeNote({ id: 'dirty', dirty: 1 }));
+    let resolveResponse!: (response: Response) => void;
+    const { fetchMock } = mockServer(() => new Promise((resolve) => (resolveResponse = resolve)));
+    const running = syncEngine.sync();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    session.set({ id: 'other', email: 'other@example.com' });
+    resolveResponse(empty(1));
+    await running;
+    expect((await db.notes.get('dirty'))?.dirty).toBe(1);
+    expect(syncEngine.status).not.toBe('idle');
+  });
+
+  it.each([200, 401])(
+    'ignores a stale %s response after the same account signs in again',
+    async (status) => {
+      await db.notes.add(makeNote({ id: 'dirty', dirty: 1 }));
+      let resolveResponse!: (response: Response) => void;
+      const { fetchMock } = mockServer(() => new Promise((resolve) => (resolveResponse = resolve)));
+      const onUnauthorized = vi.fn();
+      syncEngine.onUnauthorized = onUnauthorized;
+      const running = syncEngine.sync();
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+      session.set({ id: 'u1', email: 'a@example.com' });
+      resolveResponse(status === 200 ? empty(1) : jsonResponse({ error: 'Unauthorized' }, 401));
+      await running;
+      expect((await db.notes.get('dirty'))?.dirty).toBe(1);
+      expect(await getMeta('seq')).toBeUndefined();
+      expect(onUnauthorized).not.toHaveBeenCalled();
+      expect(session.active).toBe(true);
+    },
+  );
 
   it('keeps the dirty flag if the note was edited while the request was in flight', async () => {
     await db.notes.add(makeNote({ id: 'n', dirty: 1, updatedAt: 100 }));
@@ -179,6 +232,44 @@ describe('syncEngine.sync', () => {
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(next).toHaveBeenCalledWith(50);
   });
+
+  it('discards queued work after stop instead of adopting a new session', async () => {
+    let release!: (response: Response) => void;
+    const { fetchMock } = mockServer(() => new Promise((resolve) => (release = resolve)));
+    const schedule = vi.spyOn(syncEngine, 'schedule');
+    const running = syncEngine.sync();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    await syncEngine.sync();
+    syncEngine.stop();
+    session.set({ id: 'other', email: 'other@example.com' });
+    release(empty(42));
+    await running;
+    await syncEngine.sync();
+    expect(schedule).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(await getMeta('seq')).toBeUndefined();
+  });
+
+  it.each([200, 401])('restarts after an old in-flight sync returns %s', async (status) => {
+    const identity = session.identity!;
+    let release!: (response: Response) => void;
+    const { fetchMock, requests } = mockServer((_req) =>
+      fetchMock.mock.calls.length === 1 ? new Promise((resolve) => (release = resolve)) : empty(7),
+    );
+    const onUnauthorized = vi.fn();
+    syncEngine.onUnauthorized = onUnauthorized;
+    const running = syncEngine.sync();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    await syncEngine.sync();
+    syncEngine.stop();
+    syncEngine.start(identity);
+    release(status === 200 ? empty(42) : jsonResponse({ error: 'Unauthorized' }, 401));
+    await running;
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await vi.waitFor(async () => expect(await getMeta('seq')).toBe(7));
+    expect(requests[1].since).toBe(0);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
 });
 
 describe('syncEngine.schedule', () => {
@@ -219,14 +310,12 @@ describe('syncEngine.start / stop', () => {
     vi.stubGlobal('EventSource', FakeEventSource);
   });
 
-  it('syncs immediately and subscribes to server events with the token', () => {
+  it('syncs immediately and subscribes to server events with the session cookie', () => {
     const sync = vi.spyOn(syncEngine, 'sync').mockResolvedValue();
 
     syncEngine.start();
     expect(sync).toHaveBeenCalledOnce();
-    expect(FakeEventSource.last.url).toBe(
-      `/api/events?token=token&clientId=${syncEngine.clientId}`,
-    );
+    expect(FakeEventSource.last.url).toBe(`/api/events?clientId=${syncEngine.clientId}`);
   });
 
   it('schedules a sync when the server announces a change', () => {
@@ -259,5 +348,16 @@ describe('syncEngine.start / stop', () => {
     expect(events.closed).toBe(true);
     window.dispatchEvent(new Event('online'));
     expect(sync).not.toHaveBeenCalled();
+  });
+
+  it('does not sync an open workspace after another tab changes accounts', async () => {
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const { fetchMock } = mockServer(() => empty());
+    syncEngine.start();
+    session.set({ id: 'other', email: 'other@example.com' });
+    online.mockReturnValue(true);
+    await syncEngine.sync();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(syncEngine.error).toMatch(/different account/);
   });
 });

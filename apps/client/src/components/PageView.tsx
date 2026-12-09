@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { LocalNote } from '../lib/db';
-import { createNote, restoreNote, trashNote, updateNote } from '../lib/notes';
+import { createNote, reportNoteError, restoreNote, trashNote, updateNote } from '../lib/notes';
 import { NoteEditor } from '../editor/NoteEditor';
 import { IconPicker } from './IconPicker';
 import { noteTitle } from '../lib/db';
@@ -45,7 +45,7 @@ function TitleInput({ note, onEnter }: { note: LocalNote; onEnter: () => void })
       onChange={(e) => {
         const title = e.target.value.replace(/\n/g, '');
         setValue(title);
-        updateNote(note.id, { title });
+        updateNote(note.id, { title }).catch(reportNoteError);
       }}
       onKeyDown={(e) => {
         if (
@@ -101,7 +101,7 @@ export function PageView({ note, byId, subpages, onNavigate }: Props) {
           <button
             className="icon-btn"
             title={note.favorite ? 'Remove from favorites' : 'Add to favorites'}
-            onClick={() => updateNote(note.id, { favorite: !note.favorite })}
+            onClick={() => updateNote(note.id, { favorite: !note.favorite }).catch(reportNoteError)}
           >
             {note.favorite ? '★' : '☆'}
           </button>
@@ -110,8 +110,9 @@ export function PageView({ note, byId, subpages, onNavigate }: Props) {
               className="icon-btn"
               title="Move to trash"
               onClick={() => {
-                trashNote(note.id);
-                onNavigate('#/');
+                trashNote(note.id)
+                  .then(() => onNavigate('#/'))
+                  .catch(reportNoteError);
               }}
             >
               🗑
@@ -125,7 +126,7 @@ export function PageView({ note, byId, subpages, onNavigate }: Props) {
           This page is in the trash.
           <button
             className="ml-3 border border-white/60 rounded px-2.5 py-0.5"
-            onClick={() => restoreNote(note.id)}
+            onClick={() => restoreNote(note.id).catch(reportNoteError)}
           >
             Restore
           </button>
@@ -153,7 +154,7 @@ export function PageView({ note, byId, subpages, onNavigate }: Props) {
             <IconPicker
               onClose={() => setPicker(false)}
               onPick={(icon) => {
-                updateNote(note.id, { icon });
+                updateNote(note.id, { icon }).catch(reportNoteError);
                 setPicker(false);
               }}
             />
@@ -176,7 +177,11 @@ export function PageView({ note, byId, subpages, onNavigate }: Props) {
           {!note.trashed && (
             <button
               className="text-faint text-sm px-1.5 py-1 -ml-1.5 rounded hover:bg-hover hover:text-muted"
-              onClick={async () => onNavigate(`#/p/${await createNote(note.id)}`)}
+              onClick={() =>
+                createNote(note.id)
+                  .then((id) => onNavigate(`#/p/${id}`))
+                  .catch(reportNoteError)
+              }
             >
               + Add a sub-page
             </button>

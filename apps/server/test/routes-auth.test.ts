@@ -20,7 +20,7 @@ describe('GET /api/config', () => {
 });
 
 describe('POST /api/auth/signup', () => {
-  it('returns a working token and the public user', async () => {
+  it('returns a working session cookie and the public user', async () => {
     const app = makeApp();
     const res = await post(app, '/api/auth/signup', {
       email: 'new@example.com',
@@ -33,7 +33,7 @@ describe('POST /api/auth/signup', () => {
 
     const me = await app.inject({
       url: '/api/me',
-      headers: { authorization: `Bearer ${body.token}` },
+      headers: { cookie: (res.headers['set-cookie'] as string[])[0].split(';')[0] },
     });
     assert.deepEqual(me.json(), body.user);
   });
@@ -45,6 +45,7 @@ describe('POST /api/auth/signup', () => {
     ['email without domain', { email: 'nobody@', password: 'password123' }],
     ['email with spaces', { email: 'a b@example.com', password: 'password123' }],
     ['overlong email', { email: `${'a'.repeat(250)}@example.com`, password: 'password123' }],
+    ['regex stress input', { email: `!@!.${'!.'.repeat(10000)}`, password: 'password123' }],
   ] as const) {
     it(`rejects an invalid email (${label})`, async () => {
       const res = await post(makeApp(), '/api/auth/signup', payload);
@@ -122,7 +123,7 @@ describe('POST /api/auth/login', () => {
 
   it('rate limits repeated attempts from one IP', async () => {
     const app = makeApp();
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 3; i++) {
       assert.equal(
         (await post(app, '/api/auth/login', { email: 'x@example.com', password: 'wrong' }))
           .statusCode,
@@ -133,19 +134,26 @@ describe('POST /api/auth/login', () => {
     assert.equal(res.statusCode, 429);
   });
 
-  it('shares the limit between login and sign-up', async () => {
+  it('rate limits invalid requests before authentication validation', async () => {
     const app = makeApp();
-    for (let i = 0; i < 20; i++)
-      await post(app, '/api/auth/login', { email: 'x@example.com', password: 'wrong' });
-    const res = await post(app, '/api/auth/signup', {
-      email: 'new@example.com',
-      password: 'password123',
-    });
-    assert.equal(res.statusCode, 429);
+    for (let i = 0; i < 20; i++) {
+      assert.equal((await post(app, '/api/auth/login', {})).statusCode, 400);
+    }
+    assert.equal((await post(app, '/api/auth/login', {})).statusCode, 429);
   });
 });
 
 describe('GET /api/me', () => {
+  it('prevents caching authenticated and unauthorized responses', async () => {
+    const app = makeApp();
+    const cookie = await signup(app);
+    for (const headers of [{ cookie }, {}]) {
+      const res = await app.inject({ url: '/api/me', headers });
+      assert.equal(res.statusCode, 'cookie' in headers ? 200 : 401);
+      assert.equal(res.headers['cache-control'], 'no-store');
+    }
+  });
+
   it('requires a bearer token', async () => {
     const app = makeApp();
     for (const authorization of [undefined, 'Token abc', 'Bearer ', 'Bearer forged.token']) {
@@ -162,9 +170,141 @@ describe('GET /api/me', () => {
     const token = await signup(other);
     const res = await makeApp({ secret: 'shared' }).inject({
       url: '/api/me',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { cookie: token },
     });
     assert.equal(res.statusCode, 401);
+  });
+});
+
+describe('cookie session protections', () => {
+  it('revokes the session on logout', async () => {
+    const app = makeApp();
+    const cookie = await signup(app);
+    const logout = await app.inject({
+      method: 'POST',
+      url: '/api/auth/logout',
+      headers: { cookie, origin: 'http://localhost' },
+      payload: {},
+    });
+    assert.equal(logout.statusCode, 200);
+    assert.equal((await app.inject({ url: '/api/me', headers: { cookie } })).statusCode, 401);
+  });
+
+  it('rejects cross-origin writes and mismatched local owners', async () => {
+    const app = makeApp();
+    const cookie = await signup(app);
+    const crossOrigin = await app.inject({
+      method: 'POST',
+      url: '/api/sync',
+      headers: { cookie, origin: 'https://attacker.example' },
+      payload: { changes: [] },
+    });
+    assert.equal(crossOrigin.statusCode, 403);
+    const mismatch = await app.inject({
+      method: 'POST',
+      url: '/api/sync',
+      headers: { cookie, 'x-sheafly-user': 'different-user' },
+      payload: { changes: [] },
+    });
+    assert.equal(mismatch.statusCode, 409);
+    const missing = await app.inject({
+      method: 'POST',
+      url: '/api/sync',
+      headers: { cookie },
+      payload: { changes: [] },
+    });
+    assert.equal(missing.statusCode, 409);
+  });
+
+  it('rejects remote HTTP even with a forged localhost host header', async () => {
+    const app = makeApp();
+    for (const host of ['notes.example.com', 'localhost']) {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        remoteAddress: '192.0.2.1',
+        headers: { host },
+        payload: { email: 'a@example.com', password: 'password123' },
+      });
+
+      assert.equal(response.statusCode, 403);
+    }
+  });
+
+  it('rejects normalized protected routes over remote HTTP', async () => {
+    const app = makeApp();
+    const cookie = await signup(app);
+    const owner = (await app.inject({ url: '/api/me', headers: { cookie } })).json().id;
+    for (const [method, url] of [
+      ['GET', '/api/%6de'],
+      ['POST', '/api/%73ync'],
+      ['POST', '/api/%61uth/logout'],
+    ] as const) {
+      const response = await app.inject({
+        method,
+        url,
+        remoteAddress: '192.0.2.1',
+        headers: { host: 'notes.example.com', cookie, 'x-sheafly-user': owner },
+        ...(method === 'POST' ? { payload: { changes: [] } } : {}),
+      });
+      assert.equal(response.statusCode, 403, url);
+    }
+    const local = await app.inject({
+      method: 'POST',
+      url: '/api/%73ync',
+      headers: { cookie, 'x-sheafly-user': owner },
+      payload: { changes: [] },
+    });
+    assert.equal(local.statusCode, 200);
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/%61uth/login',
+      payload: { email: 'a@example.com', password: 'password123' },
+    });
+    assert.equal(login.statusCode, 200);
+  });
+
+  it('marks HTTPS cookies secure behind a trusted proxy', async () => {
+    const app = makeApp({ trustProxy: true });
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/auth/signup',
+      headers: {
+        host: 'localhost:3000',
+        'x-forwarded-host': 'notes.example.com',
+        'x-forwarded-proto': 'https',
+        origin: 'https://notes.example.com',
+      },
+      payload: { email: 'secure@example.com', password: 'password123' },
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    const cookie = (response.headers['set-cookie'] as string[])[0];
+    assert.match(cookie, /^__Secure-/);
+    assert.match(cookie, /;\s*Secure/i);
+    assert.equal(
+      (
+        await app.inject({
+          url: '/api/me',
+          headers: {
+            host: 'localhost:3000',
+            'x-forwarded-host': 'notes.example.com',
+            'x-forwarded-proto': 'https',
+            cookie: cookie.split(';')[0],
+          },
+        })
+      ).statusCode,
+      200,
+    );
+  });
+
+  it('allows only one simultaneous first signup when signup is disabled', async () => {
+    const app = makeApp({ allowSignup: false });
+    const responses = await Promise.all(
+      ['one@example.com', 'two@example.com'].map((email) =>
+        post(app, '/api/auth/signup', { email, password: 'password123' }),
+      ),
+    );
+    assert.deepEqual(responses.map((r) => r.statusCode).sort(), [200, 403]);
   });
 });
 

@@ -3,10 +3,13 @@ import { db } from './db';
 import { createNote, moveNote, purgeNote, restoreNote, trashNote, updateNote } from './notes';
 import { syncEngine } from './sync';
 import { makeNote } from '../test/factories';
+import { setTestWorkspace } from '../test/setup';
+import { session } from './api';
 
 let schedule: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
+  setTestWorkspace();
   schedule = vi.spyOn(syncEngine, 'schedule').mockImplementation(() => {});
 });
 
@@ -59,6 +62,13 @@ describe('createNote', () => {
 });
 
 describe('updateNote', () => {
+  it('rejects writes from a stale workspace even after the same account signs back in', async () => {
+    await db.notes.add(makeNote({ id: 'n', title: 'Original' }));
+    session.set({ id: 'test-user', email: 'test@example.com' });
+    await expect(updateNote('n', { title: 'Stale' })).rejects.toThrow('session has changed');
+    expect((await db.notes.get('n'))!.title).toBe('Original');
+  });
+
   it('patches the note, marks it dirty and bumps updatedAt', async () => {
     await db.notes.add(makeNote({ id: 'n', updatedAt: 1000 }));
     vi.spyOn(Date, 'now').mockReturnValue(5000);

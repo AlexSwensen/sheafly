@@ -39,8 +39,11 @@ export function registerSyncRoutes(app: FastifyInstance, ctx: AppContext) {
   const { db, sse } = ctx;
 
   app.post('/api/sync', async (req, reply) => {
-    const userId = ctx.requireUser(req, reply);
+    const userId = await ctx.requireUser(req, reply);
     if (!userId) return;
+    const expectedUser = req.headers['x-sheafly-user'];
+    if (expectedUser !== userId)
+      return reply.code(409).send({ error: 'The current session belongs to a different account' });
     const body = (req.body ?? {}) as { since?: unknown; changes?: unknown; clientId?: unknown };
     const since = Number.isSafeInteger(body.since) ? (body.since as number) : 0;
     const changes = Array.isArray(body.changes) ? body.changes : [];
@@ -49,14 +52,18 @@ export function registerSyncRoutes(app: FastifyInstance, ctx: AppContext) {
     if (!changes.every(isValidNote))
       return reply.code(400).send({ error: 'Invalid note in changes' });
 
-    const applied = changes.length ? db.applyChanges(userId, changes) : 0;
-    // Fetch one extra row to find out whether there is another page.
-    const pulled = db.changesSince(userId, since, PULL_LIMIT + 1);
-    const more = pulled.length > PULL_LIMIT;
-    if (more) pulled.length = PULL_LIMIT;
-    const seq = more ? pulled[pulled.length - 1].seq : Math.max(since, db.currentSeq());
-    if (applied) sse.broadcast(userId, String(body.clientId ?? ''), db.currentSeq());
-    const res: SyncResponse = { seq, more, changes: pulled.map(({ seq: _s, ...n }) => n) };
-    return res;
+    const result = await db.exclusive(() => {
+      const applied = changes.length ? db.applyChanges(userId, changes) : 0;
+      // Fetch one extra row to find out whether there is another page.
+      const pulled = db.changesSince(userId, since, PULL_LIMIT + 1);
+      const more = pulled.length > PULL_LIMIT;
+      if (more) pulled.length = PULL_LIMIT;
+      const seq = more ? pulled[pulled.length - 1].seq : Math.max(since, db.currentSeq());
+      const res: SyncResponse = { seq, more, changes: pulled.map(({ seq: _s, ...n }) => n) };
+      return { res, broadcastSeq: applied ? db.currentSeq() : null };
+    });
+    if (result.broadcastSeq !== null)
+      await sse.broadcast(userId, String(body.clientId ?? ''), result.broadcastSeq);
+    return result.res;
   });
 }

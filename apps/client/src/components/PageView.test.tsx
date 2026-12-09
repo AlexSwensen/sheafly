@@ -5,6 +5,7 @@ import { PageView } from './PageView';
 import { db, type LocalNote } from '../lib/db';
 import { syncEngine } from '../lib/sync';
 import { makeNote } from '../test/factories';
+import { setTestWorkspace } from '../test/setup';
 
 const doc = (text: string) => ({
   type: 'doc',
@@ -30,6 +31,7 @@ const title = () => screen.getByPlaceholderText('Untitled') as HTMLTextAreaEleme
 const editor = () => document.querySelector('.ProseMirror') as HTMLElement;
 
 beforeEach(() => {
+  setTestWorkspace();
   vi.spyOn(syncEngine, 'schedule').mockImplementation(() => {});
 });
 

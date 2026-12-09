@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, type LocalNote } from './lib/db';
-import { session } from './lib/api';
+import { api, isCurrentSession, session, withAuthLock, type SessionIdentity } from './lib/api';
+import { pinWorkspace } from './lib/notes';
 import { syncEngine } from './lib/sync';
 import { searchIndex } from './lib/search';
 import { useHash, navigate } from './hooks/useHash';
@@ -17,21 +18,53 @@ import { DatabaseError } from './components/DatabaseError';
 
 const NO_NOTES: LocalNote[] = [];
 
-async function logout() {
+async function logout(identity: SessionIdentity, onLoggedOut: () => void) {
+  try {
+    await withAuthLock(() => logoutLocked(identity, onLoggedOut));
+  } catch (error) {
+    alert(error instanceof Error ? error.message : String(error));
+  }
+}
+
+async function logoutLocked(identity: SessionIdentity, onLoggedOut: () => void) {
+  if (!isCurrentSession(identity))
+    throw new Error('This workspace session has changed. Reload before logging out.');
   const unsynced = await db.notes.where('dirty').equals(1).count();
   if (
     unsynced &&
-    !confirm(`${unsynced} change(s) haven't synced yet and will be lost. Log out anyway?`)
+    !confirm(
+      `${unsynced} change(s) haven't synced yet. They will remain on this device until you sign in again. Log out?`,
+    )
   )
     return;
+  try {
+    await api('/api/auth/logout', {}, undefined, AbortSignal.timeout(10_000));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (
+      !confirm(
+        `Server logout failed: ${message}. Your server session may still be active. Lock this device instead? Local notes and unsynced changes will remain on this device.`,
+      )
+    )
+      return;
+  }
   syncEngine.stop();
-  session.clear();
-  await db.delete();
+  if (!isCurrentSession(identity))
+    throw new Error('This workspace session has changed. Reload before logging out.');
+  session.invalidate();
+  onLoggedOut();
+  await db.transaction('rw', db.notes, db.meta, async () => {});
   window.location.hash = '';
   window.location.reload();
 }
 
-function Workspace() {
+function Workspace({
+  identity,
+  onLoggedOut,
+}: {
+  identity: SessionIdentity;
+  onLoggedOut: () => void;
+}) {
   const hash = useHash();
   const [theme, toggleTheme] = useTheme();
   const [searchOpen, setSearchOpen] = useState(false);
@@ -54,12 +87,12 @@ function Workspace() {
 
   useEffect(() => {
     syncEngine.onUnauthorized = () => {
-      session.clear();
+      session.invalidate();
       window.location.reload();
     };
-    syncEngine.start();
+    syncEngine.start(identity);
     return () => syncEngine.stop();
-  }, []);
+  }, [identity]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -144,7 +177,7 @@ function Workspace() {
           onToggleTheme={toggleTheme}
           onNavigate={go}
           onSearch={() => setSearchOpen(true)}
-          onLogout={logout}
+          onLogout={() => logout(identity, onLoggedOut)}
           onClose={() => setSidebarOpen(false)}
           expanded={expanded}
           setExpanded={setExpanded}
@@ -175,7 +208,15 @@ function Workspace() {
 }
 
 /** Opens the local database before showing the workspace, so open failures get a recovery screen. */
-function LocalDataGate() {
+function LocalDataGate({
+  identity,
+  onChanged,
+  onLoggedOut,
+}: {
+  identity: SessionIdentity;
+  onChanged: () => void;
+  onLoggedOut: () => void;
+}) {
   const [state, setState] = useState<
     { status: 'opening' | 'ready' } | { status: 'error'; error: unknown }
   >({
@@ -185,46 +226,66 @@ function LocalDataGate() {
   useEffect(() => {
     let cancelled = false;
     db.open().then(
-      () => !cancelled && setState({ status: 'ready' }),
+      () => {
+        if (cancelled) return;
+        if (!isCurrentSession(identity)) return onChanged();
+        pinWorkspace(identity);
+        setState({ status: 'ready' });
+      },
       (error: unknown) => !cancelled && setState({ status: 'error', error }),
     );
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [identity, onChanged]);
 
-  if (state.status === 'error') return <DatabaseError error={state.error} />;
-  return state.status === 'ready' ? <Workspace /> : null;
+  if (state.status === 'error') return <DatabaseError error={state.error} identity={identity} />;
+  return state.status === 'ready' ? (
+    <Workspace identity={identity} onLoggedOut={onLoggedOut} />
+  ) : null;
 }
 
 export default function App() {
-  const [authed, setAuthed] = useState(() => !!session.token);
-  const [showHttpWarning, setShowHttpWarning] = useState(
-    () => !window.isSecureContext && !localStorage.getItem('notes.httpWarningDismissed'),
-  );
-  const dismissHttpWarning = () => {
-    localStorage.setItem('notes.httpWarningDismissed', '1');
-    setShowHttpWarning(false);
-  };
-
+  const [identity, setIdentity] = useState(() => session.identity);
+  const [changed, setChanged] = useState(false);
+  const onChanged = useCallback(() => setChanged(true), []);
+  const onLoggedOut = useCallback(() => setIdentity(null), []);
+  useEffect(() => {
+    const check = () => {
+      if (identity ? !isCurrentSession(identity) : !!session.identity) onChanged();
+    };
+    window.addEventListener('storage', check);
+    check();
+    return () => window.removeEventListener('storage', check);
+  }, [identity, onChanged]);
+  const authAvailable = window.isSecureContext && !!navigator.locks;
   return (
     <div className="flex flex-col h-full">
-      {showHttpWarning && (
+      {!authAvailable && (
         <div
           role="alert"
           className="flex items-center gap-3 px-4 py-2 text-sm bg-mark text-fg border-b border-line"
         >
           <span className="flex-1">
-            This page isn't served over HTTPS, so offline mode and installing as an app are
-            unavailable. Use a reverse proxy with TLS or Tailscale to enable them.
+            Authentication requires HTTPS and a browser that supports Web Locks. Use a reverse proxy
+            with TLS or Tailscale.
           </span>
-          <button className="icon-btn" title="Dismiss" onClick={dismissHttpWarning}>
-            ✕
-          </button>
         </div>
       )}
       <div className="flex-1 min-h-0">
-        {authed ? <LocalDataGate /> : <Auth onAuthed={() => setAuthed(true)} />}
+        {authAvailable &&
+          (changed ? (
+            <div role="alert" className="p-6 text-fg">
+              The session changed in another tab. Reload to continue.
+              <button className="link-btn ml-2" onClick={() => window.location.reload()}>
+                Reload
+              </button>
+            </div>
+          ) : identity ? (
+            <LocalDataGate identity={identity} onChanged={onChanged} onLoggedOut={onLoggedOut} />
+          ) : (
+            <Auth onAuthed={() => setIdentity(session.identity)} />
+          ))}
       </div>
     </div>
   );

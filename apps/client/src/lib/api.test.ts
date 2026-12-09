@@ -4,16 +4,16 @@ import { jsonResponse } from '../test/factories';
 
 describe('session', () => {
   it('is empty by default', () => {
-    expect(session.token).toBeNull();
+    expect(session.active).toBe(false);
     expect(session.user).toBeNull();
   });
 
-  it('stores and clears the token and user', () => {
-    session.set('tok', { id: 'u1', email: 'a@example.com' });
-    expect(session.token).toBe('tok');
+  it('stores and clears the session and user', () => {
+    session.set({ id: 'u1', email: 'a@example.com' });
+    expect(session.active).toBe(true);
     expect(session.user).toEqual({ id: 'u1', email: 'a@example.com' });
     session.clear();
-    expect(session.token).toBeNull();
+    expect(session.active).toBe(false);
     expect(session.user).toBeNull();
   });
 });
@@ -31,8 +31,8 @@ describe('api', () => {
     expect(init.headers).toEqual({});
   });
 
-  it('sends a JSON POST with the bearer token when signed in', async () => {
-    session.set('tok', { id: 'u1', email: 'a@example.com' });
+  it('sends a JSON POST with the expected user when signed in', async () => {
+    session.set({ id: 'u1', email: 'a@example.com' });
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ok: true }));
     vi.stubGlobal('fetch', fetchMock);
 
@@ -41,7 +41,7 @@ describe('api', () => {
     expect(init.method).toBe('POST');
     expect(init.headers).toEqual({
       'Content-Type': 'application/json',
-      Authorization: 'Bearer tok',
+      'X-Sheafly-User': 'u1',
     });
     expect(JSON.parse(init.body)).toEqual({ since: 0 });
   });

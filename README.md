@@ -26,11 +26,14 @@ docker compose up -d --build
 
 Open http://localhost:3000 and create your account. After you've signed up, set `ALLOW_SIGNUP: "false"` in `docker-compose.yml` and run `docker compose up -d` so nobody else can register.
 
+Some Docker bridge configurations do not preserve the loopback address, so this URL may load but
+reject authentication. In that case, use the HTTPS setup below, even on the Docker host.
+
 Data (the SQLite DB and the auth signing key) is stored in the `notes-data` volume. Back it up by copying `/data` from the container.
 
 ### Using it on your other devices
 
-Service workers (offline support and installing as an app) **require HTTPS** on any host other than `localhost`. Put the server behind a TLS reverse proxy, for example [Caddy](https://caddyserver.com):
+Authentication, sync, and service workers **require HTTPS** on any host other than loopback `localhost` (or `127.0.0.1`). A browser supporting Web Locks is also required. The server listens on HTTP by default, so put it behind a TLS reverse proxy for remote access, for example [Caddy](https://caddyserver.com):
 
 ```
 notes.example.com {
@@ -40,6 +43,10 @@ notes.example.com {
 
 Or, for a private setup, use [Tailscale](https://tailscale.com) with `tailscale serve 3000`. Then open the URL on your phone and choose **Add to Home Screen** or **Install app**.
 
+For HTTPS behind a reverse proxy, set `TRUST_PROXY: "true"` so the server recognizes the public
+HTTPS connection. Restrict direct access to the server and ensure the proxy replaces forwarded
+headers supplied by clients.
+
 ### Configuration
 
 | Variable        | Default                              | Description                                                                                        |
@@ -47,9 +54,22 @@ Or, for a private setup, use [Tailscale](https://tailscale.com) with `tailscale 
 | `PORT`          | `3000`                               | HTTP port                                                                                          |
 | `DATA_DIR`      | `/data` (Docker), `apps/server/data` | Where `notes.db` and `secret.key` live                                                             |
 | `ALLOW_SIGNUP`  | `true`                               | `false` disables new accounts. The first account can always be created.                            |
-| `AUTH_SECRET`   | auto-generated in `DATA_DIR`         | HMAC key for session tokens                                                                        |
-| `TRUST_PROXY`   | `false`                              | Set `true` behind a reverse proxy so login rate limits use the real client IP                      |
+| `AUTH_SECRET`   | auto-generated in `DATA_DIR`         | Secret used to sign authentication cookies                                                         |
+| `TRUST_PROXY`   | `false`                              | Set `true` behind a trusted reverse proxy for HTTPS cookies and real client IP rate limits         |
 | `PUID` / `PGID` | `1000` / `1000`                      | User and group the server runs as. `/data` is chowned to them on start (use `99`/`100` on Unraid). |
+
+Before upgrading from the legacy authentication system, sync every device at its existing URL,
+then stop the server and back up all of `/data`. IndexedDB is specific to the exact scheme,
+hostname and port: notes and pending edits stored at an old HTTP URL will not appear at the new
+HTTPS URL, and the upgraded server does not allow remote HTTP sync. Existing users must
+sign in again with their current password; their password hash is upgraded on successful login.
+Local notes remain on the device at their original URL. Rolling back requires the backup and separate recovery of
+subsequent changes.
+
+Logging out preserves local notes and unsynced changes. Sign back in with the same account to sync
+them, or choose **Remove local notes** on the sign-in screen to erase them before switching accounts.
+If the server cannot be reached, you can lock the local workspace instead. This does not revoke the
+server session, which may remain valid until it expires, or encrypt notes stored on the device.
 
 ### Prebuilt images and Unraid
 
@@ -72,6 +92,9 @@ This app is available to install in the Unraid [Community Applications](https://
 
 2. On the **Docker** tab, click **Add Container** and pick **sheafly** under **User templates** in the **Template** dropdown.
 3. Check the port and data path (default `/mnt/user/appdata/sheafly`), then click **Apply**.
+
+The template's default HTTP Web UI link cannot authenticate remotely. Configure an HTTPS reverse
+proxy or Tailscale Serve and open its HTTPS URL instead; enable **Trust proxy** for that setup.
 
 The template uses the `latest` tag, so Unraid's **Check for updates** on the Docker tab flags each new stable release (pre-releases are never tagged `latest`). This needs the GHCR package to be public: GitHub creates it as private, so change it under **Packages → sheafly → Package settings → Change visibility**. Otherwise Unraid shows the update status as "not available". To stay on one major version, set the repository to `ghcr.io/alexswensen/sheafly:1` instead. To install updates automatically, add the **Auto Update Applications** plugin from Community Applications and enable it for the container.
 
@@ -143,7 +166,6 @@ apps/
       config.ts           every environment variable is read here
       app.ts              buildApp(): creates Fastify and registers the routes
       sse.ts              tracks open live-update connections per user
-      auth/               password hashing, session tokens, login rate limit
       routes/             one file per API area: auth, sync, events (SSE), static files
     test/                 API tests (node:test)
   client/                 @sheafly/client: React PWA (Vite)
@@ -155,6 +177,7 @@ apps/
       hooks/              React hooks (routing, theme, note tree)
       lib/                non-UI logic: API client, IndexedDB, note actions, sync, search
 packages/
+  auth/                   @sheafly/auth: provider-neutral auth interface and Better Auth adapter
   db/                     @sheafly/db: Drizzle ORM schema, migrations, connection logic
   shared/                 @sheafly/shared: TypeScript types used by both apps (Note, API requests/responses)
   shared/                 @sheafly/shared: TypeScript types used by both apps (Note, API requests/responses)

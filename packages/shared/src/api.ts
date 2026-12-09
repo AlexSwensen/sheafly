@@ -23,7 +23,6 @@ export interface AuthRequest {
 }
 
 export interface AuthResponse {
-  token: string;
   user: User;
 }
 

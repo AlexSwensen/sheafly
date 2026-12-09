@@ -12,7 +12,7 @@ class FakeEventSource {
 }
 
 function signIn() {
-  session.set('tok', { id: 'u1', email: 'ada@example.com' });
+  session.set({ id: 'u1', email: 'ada@example.com' });
 }
 
 function setHash(hash: string) {
@@ -50,7 +50,7 @@ describe('App', () => {
 
     expect(await screen.findByText('ada@example.com')).toBeTruthy();
     expect(screen.getByText('🏠 Home')).toBeTruthy();
-    expect(syncEngine.start).toHaveBeenCalled();
+    await waitFor(() => expect(syncEngine.start).toHaveBeenCalled());
   });
 
   it('routes to pages, the trash, and missing pages', async () => {
@@ -115,8 +115,113 @@ describe('App', () => {
     await waitFor(() =>
       expect(confirm).toHaveBeenCalledWith(expect.stringContaining("1 change(s) haven't synced")),
     );
-    expect(session.token).toBe('tok');
+    expect(session.active).toBe(true);
     expect(await db.notes.count()).toBe(1);
+  });
+
+  it('keeps edits made while logout is in flight', async () => {
+    signIn();
+    await db.notes.add(makeNote({ id: 'page', title: 'Before', dirty: 0 }));
+    window.location.hash = '#/p/page';
+    let finishLogout!: (response: Response) => void;
+    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => (finishLogout = resolve)));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App />);
+    const title = await screen.findByDisplayValue('Before');
+    fireEvent.click(screen.getByRole('button', { name: /Log out/ }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith('/api/auth/logout', expect.anything()),
+    );
+    fireEvent.change(title, { target: { value: 'During logout' } });
+    finishLogout(jsonResponse({ success: true }));
+    await waitFor(() => expect(session.active).toBe(false));
+    await waitFor(async () =>
+      expect(await db.notes.get('page')).toMatchObject({ title: 'During logout', dirty: 1 }),
+    );
+    expect(session.user?.id).toBe('u1');
+  });
+
+  it('offers to lock locally when server logout fails and preserves unsynced notes', async () => {
+    signIn();
+    await db.notes.add(makeNote({ id: 'page', title: 'Private', dirty: 1 }));
+    window.location.hash = '#/p/page';
+    const confirm = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(true);
+    vi.stubGlobal('confirm', confirm);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new TypeError('Failed to fetch'))),
+    );
+    const stop = vi.spyOn(syncEngine, 'stop');
+    render(<App />);
+    await screen.findByDisplayValue('Private');
+    fireEvent.click(screen.getByRole('button', { name: /Log out/ }));
+    expect(await screen.findByRole('heading', { name: 'Welcome back' })).toBeTruthy();
+    expect(confirm).toHaveBeenLastCalledWith(
+      expect.stringContaining('server session may still be active'),
+    );
+    expect(session.active).toBe(false);
+    expect(session.user?.id).toBe('u1');
+    expect(await db.notes.get('page')).toMatchObject({ title: 'Private', dirty: 1 });
+    expect(stop).toHaveBeenCalled();
+  });
+
+  it('keeps the workspace open when local locking is declined', async () => {
+    signIn();
+    await db.notes.add(makeNote({ id: 'page', title: 'Private', dirty: 0 }));
+    window.location.hash = '#/p/page';
+    vi.stubGlobal('confirm', () => false);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new TypeError('Failed to fetch'))),
+    );
+    render(<App />);
+    await screen.findByDisplayValue('Private');
+    fireEvent.click(screen.getByRole('button', { name: /Log out/ }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/auth/logout', expect.anything()));
+    await waitFor(() => expect(session.active).toBe(true));
+    expect(screen.getByDisplayValue('Private')).toBeTruthy();
+  });
+
+  it('offers local locking when a stalled logout reaches its timeout', async () => {
+    signIn();
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    const fetchMock = vi.fn(
+      (_path: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('Request timed out')));
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal('confirm', confirm);
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: /Log out/ }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    expect(timeout).toHaveBeenCalledWith(10_000);
+    controller.abort();
+    expect(await screen.findByRole('heading', { name: 'Welcome back' })).toBeTruthy();
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Request timed out'));
+    expect(session.active).toBe(false);
+  });
+
+  it('blocks stale logout and closes the workspace after another tab signs in', async () => {
+    signIn();
+    const alert = vi.fn();
+    vi.stubGlobal('alert', alert);
+    const fetchMock = vi.mocked(fetch);
+    render(<App />);
+    const logout = await screen.findByRole('button', { name: /Log out/ });
+    session.set({ id: 'u2', email: 'new@example.com' });
+    fireEvent.click(logout);
+    await waitFor(() =>
+      expect(alert).toHaveBeenCalledWith(expect.stringContaining('session has changed')),
+    );
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/auth/logout', expect.anything());
+    expect(session.user?.id).toBe('u2');
+    fireEvent(window, new StorageEvent('storage', { key: 'notes.session' }));
+    expect(await screen.findByText(/session changed in another tab/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Log out/ })).toBeNull();
   });
 
   it('clears the session when the server rejects it', async () => {
@@ -125,7 +230,8 @@ describe('App', () => {
     await screen.findByText('ada@example.com');
 
     syncEngine.onUnauthorized();
-    expect(session.token).toBeNull();
+    expect(session.active).toBe(false);
+    expect(session.user?.id).toBe('u1');
   });
 
   it('offers to reset local data when the database fails to open', async () => {
@@ -139,17 +245,13 @@ describe('App', () => {
     vi.mocked(db.open).mockRestore();
   });
 
-  it('warns when not served over HTTPS until dismissed', () => {
+  it('blocks the workspace and login when not served over HTTPS', () => {
     vi.stubGlobal('isSecureContext', false);
-    const { unmount } = render(<App />);
-
-    expect(screen.getByRole('alert').textContent).toContain("isn't served over HTTPS");
-    fireEvent.click(screen.getByTitle('Dismiss'));
-    expect(screen.queryByRole('alert')).toBeNull();
-
-    unmount();
+    signIn();
     render(<App />);
-    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toContain('requires HTTPS');
+    expect(screen.queryByRole('heading', { name: 'Welcome back' })).toBeNull();
+    expect(syncEngine.start).not.toHaveBeenCalled();
   });
 
   it('shows no warning over HTTPS', () => {

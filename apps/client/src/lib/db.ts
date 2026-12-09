@@ -39,6 +39,38 @@ export async function setMeta(key: string, value: unknown) {
   await db.meta.put({ key, value });
 }
 
+export async function localOwnership() {
+  return db.transaction('r', db.notes, db.meta, async () => ({
+    ownerId: await getMeta<string>('owner'),
+    hasData: (await db.notes.count()) > 0 || !!(await getMeta<number>('seq')),
+  }));
+}
+
+export async function claimLocalOwnership(
+  ownerId: string,
+  previousOwnerId?: string,
+  confirmedUnknownOwner = false,
+) {
+  return db.transaction('rw', db.notes, db.meta, async () => {
+    const storedOwner = await getMeta<string>('owner');
+    if (
+      (storedOwner && storedOwner !== ownerId) ||
+      (previousOwnerId && previousOwnerId !== ownerId)
+    )
+      return false;
+    if (
+      !storedOwner &&
+      !previousOwnerId &&
+      !confirmedUnknownOwner &&
+      ((await db.notes.count()) > 0 || !!(await getMeta<number>('seq')))
+    )
+      return false;
+    if (!storedOwner && !previousOwnerId) await db.meta.delete('seq');
+    await setMeta('owner', ownerId);
+    return true;
+  });
+}
+
 export const noteTitle = (n: Pick<Note, 'title'>) => n.title.trim() || 'Untitled';
 
 export function stripLocal(n: LocalNote): Note {

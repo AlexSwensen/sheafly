@@ -1,5 +1,5 @@
 import type { LocalNote } from '../lib/db';
-import { purgeNote, restoreNote } from '../lib/notes';
+import { purgeNote, reportNoteError, restoreNote } from '../lib/notes';
 import { noteTitle } from '../lib/db';
 import { breadcrumbs, crumbCurrent, pageBody, pageHeading, topbar } from './styles';
 
@@ -43,7 +43,7 @@ export function Trash({
                 className="danger-btn"
                 onClick={() => {
                   if (confirm('Permanently delete everything in the trash? This cannot be undone.'))
-                    items.forEach((n) => purgeNote(n.id));
+                    Promise.all(items.map((n) => purgeNote(n.id))).catch(reportNoteError);
                 }}
               >
                 Empty trash
@@ -64,14 +64,15 @@ export function Trash({
                   </button>
                   <button
                     className="text-[13px] px-2.5 py-[3px] border border-line rounded hover:bg-hover"
-                    onClick={() => restoreNote(n.id)}
+                    onClick={() => restoreNote(n.id).catch(reportNoteError)}
                   >
                     Restore
                   </button>
                   <button
                     className="danger-btn"
                     onClick={() =>
-                      confirm(`Permanently delete "${noteTitle(n)}"?`) && purgeNote(n.id)
+                      confirm(`Permanently delete "${noteTitle(n)}"?`) &&
+                      purgeNote(n.id).catch(reportNoteError)
                     }
                   >
                     Delete forever

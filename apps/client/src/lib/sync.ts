@@ -1,6 +1,13 @@
 import type { SyncRequest, SyncResponse } from '@sheafly/shared';
 import { db, getMeta, setMeta, stripLocal, type Note } from './db';
-import { api, ApiError, session } from './api';
+import {
+  api,
+  ApiError,
+  isCurrentSession,
+  session,
+  withAuthLock,
+  type SessionIdentity,
+} from './api';
 import { uuid } from './uuid';
 
 export type SyncStatus = 'idle' | 'syncing' | 'offline' | 'error';
@@ -25,6 +32,8 @@ class SyncEngine {
   private queued = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private events: EventSource | null = null;
+  private identity: SessionIdentity | null = null;
+  private lifecycle = 0;
   private interval: ReturnType<typeof setInterval> | undefined;
   onUnauthorized: () => void = () => {};
   readonly clientId = getClientId();
@@ -42,12 +51,20 @@ class SyncEngine {
 
   /** Debounced sync, used after local edits. */
   schedule(delay = 800) {
+    if (!this.identity) return;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.sync(), delay);
   }
 
   async sync(): Promise<void> {
-    if (!session.token) return;
+    const identity = this.identity;
+    if (!identity) return;
+    const lifecycle = this.lifecycle;
+    const isActive = () =>
+      this.lifecycle === lifecycle && this.identity === identity && isCurrentSession(identity);
+    const { userId: ownerId } = identity;
+    if (!isCurrentSession(identity))
+      return this.setStatus('error', 'The current session belongs to a different account');
     if (this.running) {
       this.queued = true;
       return;
@@ -57,13 +74,18 @@ class SyncEngine {
     this.setStatus('syncing');
     try {
       let more = true;
-      while (more) more = await this.syncOnce();
+      while (more && isActive()) more = await this.syncOnce(ownerId, isActive);
+      if (!isActive()) return;
       this.lastSyncedAt = Date.now();
       this.setStatus('idle');
     } catch (e) {
+      if (!isActive()) return;
       if (e instanceof ApiError && e.status === 401) {
-        this.setStatus('error', 'Session expired');
-        this.onUnauthorized();
+        await withAuthLock(async () => {
+          if (!isActive()) return;
+          this.setStatus('error', 'Session expired');
+          this.onUnauthorized();
+        });
       } else if (e instanceof TypeError || !navigator.onLine) {
         this.setStatus('offline');
       } else {
@@ -78,7 +100,7 @@ class SyncEngine {
     }
   }
 
-  private async syncOnce(): Promise<boolean> {
+  private async syncOnce(ownerId: string, isActive: () => boolean): Promise<boolean> {
     const since = (await getMeta<number>('seq')) ?? 0;
     const dirty = await db.notes.where('dirty').equals(1).limit(BATCH).toArray();
     const req: SyncRequest<Note['content']> = {
@@ -86,31 +108,35 @@ class SyncEngine {
       clientId: this.clientId,
       changes: dirty.map(stripLocal),
     };
-    const res = await api<SyncResponse<Note['content']>>('/api/sync', req);
-    await db.transaction('rw', db.notes, db.meta, async () => {
-      for (const sent of dirty) {
-        const cur = await db.notes.get(sent.id);
-        // Only clear the flag if it wasn't edited again while the request was in flight.
-        if (cur && cur.updatedAt === sent.updatedAt) await db.notes.update(sent.id, { dirty: 0 });
-      }
-      for (const remote of res.changes) {
-        const cur = await db.notes.get(remote.id);
-        if (cur?.dirty && cur.updatedAt > remote.updatedAt) continue;
-        await db.notes.put({ ...remote, dirty: 0 });
-      }
-      await setMeta('seq', res.seq);
+    if (!isActive()) throw new Error('The current session belongs to a different account');
+    const res = await api<SyncResponse<Note['content']>>('/api/sync', req, ownerId);
+    if (!isActive()) throw new Error('The current session belongs to a different account');
+    await withAuthLock(async () => {
+      await db.transaction('rw', db.notes, db.meta, async () => {
+        if (!isActive()) throw new Error('The current session belongs to a different account');
+        for (const sent of dirty) {
+          const cur = await db.notes.get(sent.id);
+          // Only clear the flag if it wasn't edited again while the request was in flight.
+          if (cur && cur.updatedAt === sent.updatedAt) await db.notes.update(sent.id, { dirty: 0 });
+        }
+        for (const remote of res.changes) {
+          const cur = await db.notes.get(remote.id);
+          if (cur?.dirty && cur.updatedAt > remote.updatedAt) continue;
+          await db.notes.put({ ...remote, dirty: 0 });
+        }
+        await setMeta('seq', res.seq);
+        if (!isActive()) throw new Error('The current session belongs to a different account');
+      });
     });
     return res.more || dirty.length === BATCH;
   }
 
-  start() {
+  start(identity: SessionIdentity | null = session.identity) {
     this.stop();
+    this.identity = identity;
     this.sync();
-    const token = session.token;
-    if (token) {
-      this.events = new EventSource(
-        `/api/events?token=${encodeURIComponent(token)}&clientId=${this.clientId}`,
-      );
+    if (identity && isCurrentSession(identity)) {
+      this.events = new EventSource(`/api/events?clientId=${this.clientId}`);
       this.events.addEventListener('change', () => this.schedule(100));
       this.events.addEventListener('open', () => this.schedule(100));
     }
@@ -121,8 +147,11 @@ class SyncEngine {
   }
 
   stop() {
+    this.lifecycle++;
+    this.queued = false;
     this.events?.close();
     this.events = null;
+    this.identity = null;
     clearInterval(this.interval);
     clearTimeout(this.timer);
     window.removeEventListener('online', this.handleOnline);

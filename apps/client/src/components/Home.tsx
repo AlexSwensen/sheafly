@@ -1,5 +1,5 @@
 import type { LocalNote } from '../lib/db';
-import { createNote } from '../lib/notes';
+import { createNote, reportNoteError } from '../lib/notes';
 import { noteTitle } from '../lib/db';
 import { breadcrumbs, crumbCurrent, pageBody, pageHeading, topbar } from './styles';
 
@@ -39,7 +39,11 @@ export function Home({
         <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-3">
           <button
             className={`${card} items-center justify-center text-muted border-dashed`}
-            onClick={async () => onNavigate(`#/p/${await createNote(null)}`)}
+            onClick={() =>
+              createNote(null)
+                .then((id) => onNavigate(`#/p/${id}`))
+                .catch(reportNoteError)
+            }
           >
             <span className="text-[26px]">＋</span>
             <span className="font-semibold truncate">New page</span>

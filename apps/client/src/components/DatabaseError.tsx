@@ -1,20 +1,39 @@
 import { useState } from 'react';
 import { resetLocalData } from '../lib/db';
+import { isCurrentSession, session, withAuthLock, type SessionIdentity } from '../lib/api';
 
 /** Shown when the browser can't open the local IndexedDB database (e.g. Chrome's "UnknownError: Internal error"). */
-export function DatabaseError({ error }: { error: unknown }) {
+export function DatabaseError({ error, identity }: { error: unknown; identity?: SessionIdentity }) {
   const [busy, setBusy] = useState(false);
-  const [resetFailed, setResetFailed] = useState(false);
+  const [resetError, setResetError] = useState('');
   const message = error instanceof Error ? error.message : String(error);
 
   async function reset() {
+    if (
+      !confirm(
+        'Remove all local notes from this device? Unsynced changes will be permanently lost.',
+      )
+    )
+      return;
     setBusy(true);
-    setResetFailed(false);
+    setResetError('');
     try {
-      await resetLocalData();
+      await withAuthLock(async () => {
+        if (identity ? !isCurrentSession(identity) : session.active)
+          throw new Error(
+            'The session changed in another tab. Reload before resetting local data.',
+          );
+        const user = session.user;
+        await resetLocalData();
+        if (identity) {
+          if (!user || !isCurrentSession(identity))
+            throw new Error('The session changed in another tab. Reload before continuing.');
+          session.set(user);
+        }
+      });
       window.location.reload();
-    } catch {
-      setResetFailed(true);
+    } catch (error) {
+      setResetError(error instanceof Error ? error.message : String(error));
       setBusy(false);
     }
   }
@@ -26,13 +45,13 @@ export function DatabaseError({ error }: { error: unknown }) {
         <h1 className="text-2xl font-bold">Can't open local storage</h1>
         <p className="text-sm text-muted">
           Your browser couldn't open this device's copy of your notes. Resetting local data deletes
-          it and downloads your notes from the server again. Changes that hadn't synced yet will be
-          lost.
+          it. Synced notes can be downloaded from the server after signing in. Changes that hadn't
+          synced yet will be lost.
         </p>
         <pre className="text-xs text-faint whitespace-pre-wrap break-words">{message}</pre>
-        {resetFailed && (
+        {resetError && (
           <div className="text-danger text-[13px]" role="alert">
-            Couldn't reset local data. Clear this site's data in your browser settings, then reload.
+            Couldn't reset local data: {resetError}
           </div>
         )}
         <button
