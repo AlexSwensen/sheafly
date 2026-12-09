@@ -6,7 +6,8 @@ services:
     ports:
       - '3000:3000'
     environment:
-      # Set to the LAN IP or hostname used to open Sheafly. Restart after changing it.
+      # Set to the LAN IP or hostname used to open Sheafly.
+      # After changing it, run docker compose up -d to recreate the container.
       TLS_HOST: 'localhost'
       HTTPS_ENABLED: 'true'
       # Set to "false" after creating your account to lock the server to existing users.

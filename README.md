@@ -25,8 +25,9 @@ docker compose up -d --build
 ```
 
 Sheafly serves HTTPS on port 3000. Set `TLS_HOST` in `docker-compose.yml` to the IP address or
-hostname you will use, then restart the container. Before opening `https://<TLS_HOST>:3000`, install
-and trust the generated `tls-ca.crt` on each device, as described below. Create your account, then
+hostname you will use, then run `docker compose up -d` to recreate the container with that setting.
+Before opening `https://<TLS_HOST>:3000`, install and trust the generated `tls-ca.crt` on each device,
+as described below. Create your account, then
 set `ALLOW_SIGNUP: "false"` and run `docker compose up -d` so nobody else can register.
 
 **Upgrading:** HTTPS replaces HTTP on the existing port. If you already use a TLS reverse proxy,
@@ -51,7 +52,9 @@ For Docker Compose, copy the public certificate out with
 The Docker image includes OpenSSL; non-Docker server installations need it available on `PATH`.
 
 The server certificate covers `TLS_HOST`, `localhost`, `127.0.0.1`, and `::1`. If the LAN address
-changes, update `TLS_HOST` and restart; Sheafly regenerates the server certificate using the same CA.
+changes, update `TLS_HOST` and restart the server with the new setting; Sheafly regenerates the
+server certificate using the same CA. With Docker Compose, run `docker compose up -d` after editing
+`docker-compose.yml`: `docker compose restart` does not apply changed environment settings.
 Devices already trusting that CA do not need to repeat the trust setup. The server also renews the
 certificate automatically before it expires, without restarting. The local CA itself expires after
 10 years; replacing it requires devices to trust the new CA. Changing the IP, hostname,
@@ -80,7 +83,7 @@ clients. Then open the HTTPS URL on your phone and choose **Add to Home Screen**
 | --------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------- |
 | `PORT`          | `3000`                               | Server port (HTTPS by default)                                                                     |
 | `HTTPS_ENABLED` | `true`                               | Set to `false` only behind a trusted TLS reverse proxy or for local development                    |
-| `TLS_HOST`      | `localhost`                          | IP address or hostname used to access HTTPS; restart after changing it                             |
+| `TLS_HOST`      | `localhost`                          | IP address or hostname used to access HTTPS; apply changes by restarting with the new setting      |
 | `DATA_DIR`      | `/data` (Docker), `apps/server/data` | Where `notes.db` and `secret.key` live                                                             |
 | `ALLOW_SIGNUP`  | `true`                               | `false` disables new accounts. The first account can always be created.                            |
 | `AUTH_SECRET`   | auto-generated in `DATA_DIR`         | Secret used to sign authentication cookies                                                         |

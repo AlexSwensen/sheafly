@@ -48,8 +48,9 @@ adapter's async transaction callback on node:sqlite.
 Better Auth issues HTTP-only, same-site cookies with a 90-day expiry. HTTPS cookies are secure;
 authentication and sync require HTTPS, except for loopback HTTP connections to localhost.
 The application serves HTTPS by default using a persistent local CA and a server certificate for
-the configured `TLS_HOST`. Changing that host and restarting replaces the server certificate but
-keeps the CA, so devices that already trust it do not need to trust a new CA. For external TLS
+the configured `TLS_HOST`. Restarting with a changed host replaces the server certificate but
+keeps the CA, so devices that already trust it do not need to trust a new CA. Docker Compose
+configuration changes require `docker compose up -d` to recreate the container. For external TLS
 termination, `HTTPS_ENABLED=false` and `TRUST_PROXY=true` let the proxy provide HTTPS and the
 actual client IP. The proxy must replace forwarded headers and direct access to the server should be restricted.
 The server checks certificate renewal daily and reloads the TLS context without restarting; failed
