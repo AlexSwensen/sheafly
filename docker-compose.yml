@@ -6,9 +6,12 @@ services:
     ports:
       - '3000:3000'
     environment:
+      # Set to the LAN IP or hostname used to open Sheafly. Restart after changing it.
+      TLS_HOST: 'localhost'
+      HTTPS_ENABLED: 'true'
       # Set to "false" after creating your account to lock the server to existing users.
       ALLOW_SIGNUP: 'true'
-      # Set to "true" when running behind a reverse proxy (Caddy, nginx, Tailscale serve).
+      # For a TLS reverse proxy, set HTTPS_ENABLED to false and TRUST_PROXY to true.
       TRUST_PROXY: 'false'
       # Optional: provide a fixed secret instead of the auto-generated /data/secret.key
       # AUTH_SECRET: change-me-to-a-long-random-string

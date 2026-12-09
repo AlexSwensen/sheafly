@@ -13,6 +13,8 @@ const VARS = [
   'TRUST_PROXY',
   'PORT',
   'HOST',
+  'HTTPS_ENABLED',
+  'TLS_HOST',
 ];
 
 describe('loadConfig', () => {
@@ -24,6 +26,7 @@ describe('loadConfig', () => {
     for (const k of VARS) delete process.env[k];
     dataDir = join(mkdtempSync(join(tmpdir(), 'notes-config-')), 'data');
     process.env.DATA_DIR = dataDir;
+    process.env.HTTPS_ENABLED = 'false';
   });
 
   afterEach(() => {
@@ -34,6 +37,7 @@ describe('loadConfig', () => {
   });
 
   it('uses safe defaults', () => {
+    delete process.env.HTTPS_ENABLED;
     const config = loadConfig();
     assert.equal(config.dataDir, dataDir);
     assert.equal(config.dbFile, join(dataDir, 'notes.db'));
@@ -41,6 +45,7 @@ describe('loadConfig', () => {
     assert.equal(config.trustProxy, false);
     assert.equal(config.port, 3000);
     assert.equal(config.host, '0.0.0.0');
+    assert.ok(config.https);
     assert.equal(config.staticDir, resolve(import.meta.dirname, '../../client/dist'));
     assert.match(config.version, /^\d+\.\d+\.\d+/);
   });
@@ -78,5 +83,17 @@ describe('loadConfig', () => {
   it('only disables sign-ups for the exact value "false"', () => {
     process.env.ALLOW_SIGNUP = 'no';
     assert.equal(loadConfig().allowSignup, true);
+  });
+
+  it('allows HTTP mode for a trusted reverse proxy', () => {
+    assert.equal(loadConfig().https, undefined);
+  });
+
+  it('rejects invalid HTTPS settings', () => {
+    process.env.HTTPS_ENABLED = 'yes';
+    assert.throws(() => loadConfig(), /HTTPS_ENABLED/);
+    process.env.HTTPS_ENABLED = 'true';
+    process.env.TLS_HOST = 'https://example.com:3000';
+    assert.throws(() => loadConfig(), /TLS_HOST/);
   });
 });

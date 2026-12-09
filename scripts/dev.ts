@@ -30,7 +30,7 @@ async function start() {
   const child = spawn(command, {
     stdio: 'inherit',
     shell: true,
-    env: { ...process.env, PORT: String(PORT) },
+    env: { ...process.env, PORT: String(PORT), HTTPS_ENABLED: 'false' },
   });
 
   // Ensure signals are forwarded

@@ -1,4 +1,4 @@
-// Entry point: read config, open the database, start the HTTP server.
+// Entry point: read config, open the database, start the server.
 import { loadConfig } from './config.ts';
 import { openDb } from '@sheafly/db';
 import { buildApp } from './app.ts';
@@ -12,8 +12,12 @@ const app = buildApp({
   staticDir: config.staticDir,
   logger: true,
   trustProxy: config.trustProxy,
+  https: config.https,
   version: config.version,
 });
+
+if (config.https && !process.env.TLS_HOST)
+  app.log.warn('TLS_HOST is not set; the HTTPS certificate is valid only for loopback addresses.');
 
 await app.listen({ port: config.port, host: config.host });
 
