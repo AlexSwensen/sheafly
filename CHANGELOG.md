@@ -1,3 +1,20 @@
+## [2.0.0](https://github.com/AlexSwensen/sheafly/compare/v1.4.3...v2.0.0) (2026-12-09)
+
+### ⚠ BREAKING CHANGES
+
+* Existing bearer sessions are invalidated; users must sign in again.
+
+### Features
+
+* migrate authentication to Better Auth ([25df9b7](https://github.com/AlexSwensen/sheafly/commit/25df9b74fbd8a0390f813a7f1bd9b87f635cef4e))
+
+### Bug Fixes
+
+* address authentication review feedback ([4518183](https://github.com/AlexSwensen/sheafly/commit/4518183fe655251edf649e7ed7051047b28d7e7e))
+* guard recovery and sync lifecycle races ([69cfc55](https://github.com/AlexSwensen/sheafly/commit/69cfc557845e89797be70adc5b473f9d85cf39e5))
+* handle offline logout and recovery races ([12549e1](https://github.com/AlexSwensen/sheafly/commit/12549e195297171976861a7b8f529a4cce6dd146))
+* harden auth session transitions ([a790d31](https://github.com/AlexSwensen/sheafly/commit/a790d3145c4a4f4553e6d4d44eacb26a71d2b575))
+
 ## [1.4.3](https://github.com/AlexSwensen/sheafly/compare/v1.4.2...v1.4.3) (2026-11-27)
 
 ### Bug Fixes
