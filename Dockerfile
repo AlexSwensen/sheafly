@@ -9,6 +9,7 @@ COPY apps/client/package.json apps/client/
 COPY apps/server/package.json apps/server/
 COPY packages/shared/package.json packages/shared/
 COPY packages/db/package.json packages/db/
+COPY packages/auth/package.json packages/auth/
 RUN npm ci
 COPY packages/shared packages/shared
 COPY packages/db packages/db
@@ -31,9 +32,11 @@ COPY apps/client/package.json apps/client/
 COPY apps/server/package.json apps/server/
 COPY packages/shared/package.json packages/shared/
 COPY packages/db/package.json packages/db/
+COPY packages/auth/package.json packages/auth/
 RUN npm ci --omit=dev -w @sheafly/server && npm cache clean --force
 COPY apps/server/src apps/server/src
 COPY packages/db packages/db
+COPY packages/auth packages/auth
 COPY --from=client /app/apps/client/dist apps/client/dist
 COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/notes-entrypoint
 RUN mkdir -p /data && chown node:node /data

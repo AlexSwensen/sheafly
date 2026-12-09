@@ -4,6 +4,7 @@ export type { User };
 
 const TOKEN_KEY = 'notes.token';
 const USER_KEY = 'notes.user';
+const SESSION_KEY = 'notes.session';
 
 export class ApiError extends Error {
   status: number;
@@ -14,30 +15,37 @@ export class ApiError extends Error {
 }
 
 export const session = {
-  get token() {
-    return localStorage.getItem(TOKEN_KEY);
+  get active() {
+    return localStorage.getItem(SESSION_KEY) === '1';
   },
   get user(): User | null {
     const raw = localStorage.getItem(USER_KEY);
     return raw ? (JSON.parse(raw) as User) : null;
   },
-  set(token: string, user: User) {
-    localStorage.setItem(TOKEN_KEY, token);
+  set(user: User) {
+    localStorage.removeItem(TOKEN_KEY);
     localStorage.setItem(USER_KEY, JSON.stringify(user));
+    localStorage.setItem(SESSION_KEY, '1');
+  },
+  invalidate() {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(SESSION_KEY);
   },
   clear() {
-    localStorage.removeItem(TOKEN_KEY);
+    this.invalidate();
     localStorage.removeItem(USER_KEY);
   },
 };
 
-export async function api<T>(path: string, body?: unknown): Promise<T> {
+export async function api<T>(path: string, body?: unknown, expectedUserId?: string): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (session.token) headers.Authorization = `Bearer ${session.token}`;
+  const ownerId = expectedUserId ?? session.user?.id;
+  if (path === '/api/sync' && ownerId) headers['X-Sheafly-User'] = ownerId;
   const res = await fetch(path, {
     method: body === undefined ? 'GET' : 'POST',
     headers,
+    credentials: 'same-origin',
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));

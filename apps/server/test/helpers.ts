@@ -2,9 +2,15 @@ import assert from 'node:assert/strict';
 import type { Note } from '@sheafly/shared';
 import { openDb } from '@sheafly/db';
 import { buildApp, type AppOptions } from '../src/app.ts';
+import { createAuthProvider } from '@sheafly/auth';
 
+let nextIp = 1;
 export function makeApp(opts: Partial<AppOptions> = {}) {
-  return buildApp({ db: openDb(':memory:'), secret: 'test-secret', allowSignup: true, ...opts });
+  const options = { db: openDb(':memory:'), secret: 'test-secret', allowSignup: true, ...opts };
+  const provider = opts.auth ?? createAuthProvider(options);
+  const ip = `10.0.0.${nextIp++}`;
+  const auth = { ...provider, handle: (request: Request) => provider.handle(request, ip) };
+  return buildApp({ ...options, auth });
 }
 
 export type TestApp = ReturnType<typeof makeApp>;
@@ -34,14 +40,16 @@ export async function signup(app: TestApp, email = 'a@example.com', password = '
     payload: { email, password },
   });
   assert.equal(res.statusCode, 200, res.body);
-  return res.json().token as string;
+  const cookies = res.headers['set-cookie'];
+  assert.ok(cookies);
+  return (Array.isArray(cookies) ? cookies[0] : cookies).split(';')[0];
 }
 
 export function sync(app: TestApp, token: string, payload: object) {
   return app.inject({
     method: 'POST',
     url: '/api/sync',
-    headers: { authorization: `Bearer ${token}` },
+    headers: { cookie: token },
     payload,
   });
 }

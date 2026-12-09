@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, type LocalNote } from './lib/db';
-import { session } from './lib/api';
+import { api, session } from './lib/api';
 import { syncEngine } from './lib/sync';
 import { searchIndex } from './lib/search';
 import { useHash, navigate } from './hooks/useHash';
@@ -24,6 +24,12 @@ async function logout() {
     !confirm(`${unsynced} change(s) haven't synced yet and will be lost. Log out anyway?`)
   )
     return;
+  try {
+    await api('/api/auth/logout', {});
+  } catch (error) {
+    alert(error instanceof Error ? error.message : String(error));
+    return;
+  }
   syncEngine.stop();
   session.clear();
   await db.delete();
@@ -54,7 +60,7 @@ function Workspace() {
 
   useEffect(() => {
     syncEngine.onUnauthorized = () => {
-      session.clear();
+      session.invalidate();
       window.location.reload();
     };
     syncEngine.start();
@@ -198,7 +204,7 @@ function LocalDataGate() {
 }
 
 export default function App() {
-  const [authed, setAuthed] = useState(() => !!session.token);
+  const [authed, setAuthed] = useState(() => session.active && !!session.user);
   const [showHttpWarning, setShowHttpWarning] = useState(
     () => !window.isSecureContext && !localStorage.getItem('notes.httpWarningDismissed'),
   );

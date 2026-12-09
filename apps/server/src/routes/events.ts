@@ -3,13 +3,13 @@ import type { AppContext } from '../app.ts';
 
 /**
  * `GET /api/events`: a Server-Sent Events stream that tells the browser when to sync.
- * `EventSource` can't send headers, so the token comes in the query string.
+ * The session cookie authenticates the connection.
  */
 export function registerEventRoutes(app: FastifyInstance, ctx: AppContext) {
-  app.get('/api/events', (req, reply) => {
-    const q = req.query as { token?: string; clientId?: string };
-    const userId = ctx.userFromToken(q.token);
-    if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
+  app.get('/api/events', async (req, reply) => {
+    const q = req.query as { clientId?: string };
+    const userId = await ctx.requireUser(req, reply);
+    if (!userId) return;
 
     // Take over the raw response: Fastify must not end it.
     reply.hijack();

@@ -39,8 +39,11 @@ export function registerSyncRoutes(app: FastifyInstance, ctx: AppContext) {
   const { db, sse } = ctx;
 
   app.post('/api/sync', async (req, reply) => {
-    const userId = ctx.requireUser(req, reply);
+    const userId = await ctx.requireUser(req, reply);
     if (!userId) return;
+    const expectedUser = req.headers['x-sheafly-user'];
+    if (expectedUser && expectedUser !== userId)
+      return reply.code(409).send({ error: 'The current session belongs to a different account' });
     const body = (req.body ?? {}) as { since?: unknown; changes?: unknown; clientId?: unknown };
     const since = Number.isSafeInteger(body.since) ? (body.since as number) : 0;
     const changes = Array.isArray(body.changes) ? body.changes : [];

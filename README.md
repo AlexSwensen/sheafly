@@ -40,6 +40,10 @@ notes.example.com {
 
 Or, for a private setup, use [Tailscale](https://tailscale.com) with `tailscale serve 3000`. Then open the URL on your phone and choose **Add to Home Screen** or **Install app**.
 
+For HTTPS behind a reverse proxy, set `TRUST_PROXY: "true"` so the server recognizes the public
+HTTPS connection. Restrict direct access to the server and ensure the proxy replaces forwarded
+headers supplied by clients.
+
 ### Configuration
 
 | Variable        | Default                              | Description                                                                                        |
@@ -47,9 +51,15 @@ Or, for a private setup, use [Tailscale](https://tailscale.com) with `tailscale 
 | `PORT`          | `3000`                               | HTTP port                                                                                          |
 | `DATA_DIR`      | `/data` (Docker), `apps/server/data` | Where `notes.db` and `secret.key` live                                                             |
 | `ALLOW_SIGNUP`  | `true`                               | `false` disables new accounts. The first account can always be created.                            |
-| `AUTH_SECRET`   | auto-generated in `DATA_DIR`         | HMAC key for session tokens                                                                        |
-| `TRUST_PROXY`   | `false`                              | Set `true` behind a reverse proxy so login rate limits use the real client IP                      |
+| `AUTH_SECRET`   | auto-generated in `DATA_DIR`         | Secret used to sign authentication cookies                                                         |
+| `TRUST_PROXY`   | `false`                              | Set `true` behind a trusted reverse proxy for HTTPS cookies and real client IP rate limits         |
 | `PUID` / `PGID` | `1000` / `1000`                      | User and group the server runs as. `/data` is chowned to them on start (use `99`/`100` on Unraid). |
+
+When upgrading from the legacy authentication system, stop the server and back up all of `/data`
+first. Existing users must
+sign in again with their current password; their password hash is upgraded on successful login.
+Local notes remain on the device. Rolling back requires the backup and separate recovery of
+subsequent changes.
 
 ### Prebuilt images and Unraid
 
@@ -143,7 +153,6 @@ apps/
       config.ts           every environment variable is read here
       app.ts              buildApp(): creates Fastify and registers the routes
       sse.ts              tracks open live-update connections per user
-      auth/               password hashing, session tokens, login rate limit
       routes/             one file per API area: auth, sync, events (SSE), static files
     test/                 API tests (node:test)
   client/                 @sheafly/client: React PWA (Vite)
@@ -155,6 +164,7 @@ apps/
       hooks/              React hooks (routing, theme, note tree)
       lib/                non-UI logic: API client, IndexedDB, note actions, sync, search
 packages/
+  auth/                   @sheafly/auth: provider-neutral auth interface and Better Auth adapter
   db/                     @sheafly/db: Drizzle ORM schema, migrations, connection logic
   shared/                 @sheafly/shared: TypeScript types used by both apps (Note, API requests/responses)
   shared/                 @sheafly/shared: TypeScript types used by both apps (Note, API requests/responses)

@@ -59,10 +59,10 @@ describe('SSE hub', () => {
 /** Opens an SSE connection and collects decoded chunks until `until` matches. */
 async function openStream(base: string, token: string, clientId: string) {
   const controller = new AbortController();
-  const res = await fetch(
-    `${base}/api/events?token=${encodeURIComponent(token)}&clientId=${clientId}`,
-    { signal: controller.signal },
-  );
+  const res = await fetch(`${base}/api/events?clientId=${clientId}`, {
+    signal: controller.signal,
+    headers: { cookie: token },
+  });
   const reader = res.body!.getReader();
   const decoder = new TextDecoder();
   let received = '';

@@ -2,9 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '@sheafly/db';
 import { buildApp } from '../src/app.ts';
+import { makeApp as makeTestApp } from './helpers.ts';
 
 function makeApp(allowSignup = true) {
-  return buildApp({ db: openDb(':memory:'), secret: 'test-secret', allowSignup });
+  return makeTestApp({ allowSignup });
 }
 
 const note = (id: string, updatedAt: number, extra: Record<string, unknown> = {}) => ({
@@ -30,7 +31,9 @@ async function signup(app: ReturnType<typeof makeApp>, email = 'a@example.com') 
     payload: { email, password: 'password123' },
   });
   assert.equal(res.statusCode, 200, res.body);
-  return res.json().token as string;
+  const cookies = res.headers['set-cookie'];
+  assert.ok(cookies);
+  return (Array.isArray(cookies) ? cookies[0] : cookies).split(';')[0];
 }
 
 test('signup, login and auth', async () => {
@@ -57,7 +60,7 @@ test('signup, login and auth', async () => {
   const me = await app.inject({
     method: 'GET',
     url: '/api/me',
-    headers: { authorization: `Bearer ${ok.json().token}` },
+    headers: { cookie: (ok.headers['set-cookie'] as string[])[0].split(';')[0] },
   });
   assert.equal(me.json().email, 'a@example.com');
   const unauth = await app.inject({
@@ -87,7 +90,7 @@ test('sync push/pull with last-writer-wins and user isolation', async () => {
     app.inject({
       method: 'POST',
       url: '/api/sync',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { cookie: token },
       payload,
     });
 

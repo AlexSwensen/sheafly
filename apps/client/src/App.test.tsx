@@ -12,7 +12,7 @@ class FakeEventSource {
 }
 
 function signIn() {
-  session.set('tok', { id: 'u1', email: 'ada@example.com' });
+  session.set({ id: 'u1', email: 'ada@example.com' });
 }
 
 function setHash(hash: string) {
@@ -50,7 +50,7 @@ describe('App', () => {
 
     expect(await screen.findByText('ada@example.com')).toBeTruthy();
     expect(screen.getByText('🏠 Home')).toBeTruthy();
-    expect(syncEngine.start).toHaveBeenCalled();
+    await waitFor(() => expect(syncEngine.start).toHaveBeenCalled());
   });
 
   it('routes to pages, the trash, and missing pages', async () => {
@@ -115,7 +115,7 @@ describe('App', () => {
     await waitFor(() =>
       expect(confirm).toHaveBeenCalledWith(expect.stringContaining("1 change(s) haven't synced")),
     );
-    expect(session.token).toBe('tok');
+    expect(session.active).toBe(true);
     expect(await db.notes.count()).toBe(1);
   });
 
@@ -125,7 +125,8 @@ describe('App', () => {
     await screen.findByText('ada@example.com');
 
     syncEngine.onUnauthorized();
-    expect(session.token).toBeNull();
+    expect(session.active).toBe(false);
+    expect(session.user?.id).toBe('u1');
   });
 
   it('offers to reset local data when the database fails to open', async () => {

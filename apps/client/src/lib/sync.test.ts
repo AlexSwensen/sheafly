@@ -22,7 +22,7 @@ function mockServer(handler: Handler) {
 const empty = (seq = 0) => jsonResponse({ seq, more: false, changes: [] });
 
 beforeEach(() => {
-  session.set('token', { id: 'u1', email: 'a@example.com' });
+  session.set({ id: 'u1', email: 'a@example.com' });
   syncEngine.onUnauthorized = () => {};
 });
 
@@ -74,6 +74,19 @@ describe('syncEngine.sync', () => {
 
     await syncEngine.sync();
     expect(await db.notes.get('remote')).toMatchObject({ title: 'From another device', dirty: 0 });
+  });
+
+  it('does not apply a sync response after the account changes', async () => {
+    await db.notes.add(makeNote({ id: 'dirty', dirty: 1 }));
+    let resolveResponse!: (response: Response) => void;
+    const { fetchMock } = mockServer(() => new Promise((resolve) => (resolveResponse = resolve)));
+    const running = syncEngine.sync();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    session.set({ id: 'other', email: 'other@example.com' });
+    resolveResponse(empty(1));
+    await running;
+    expect((await db.notes.get('dirty'))?.dirty).toBe(1);
+    expect(syncEngine.error).toMatch(/different account/);
   });
 
   it('keeps the dirty flag if the note was edited while the request was in flight', async () => {
@@ -219,14 +232,12 @@ describe('syncEngine.start / stop', () => {
     vi.stubGlobal('EventSource', FakeEventSource);
   });
 
-  it('syncs immediately and subscribes to server events with the token', () => {
+  it('syncs immediately and subscribes to server events with the session cookie', () => {
     const sync = vi.spyOn(syncEngine, 'sync').mockResolvedValue();
 
     syncEngine.start();
     expect(sync).toHaveBeenCalledOnce();
-    expect(FakeEventSource.last.url).toBe(
-      `/api/events?token=token&clientId=${syncEngine.clientId}`,
-    );
+    expect(FakeEventSource.last.url).toBe(`/api/events?clientId=${syncEngine.clientId}`);
   });
 
   it('schedules a sync when the server announces a change', () => {
@@ -259,5 +270,16 @@ describe('syncEngine.start / stop', () => {
     expect(events.closed).toBe(true);
     window.dispatchEvent(new Event('online'));
     expect(sync).not.toHaveBeenCalled();
+  });
+
+  it('does not sync an open workspace after another tab changes accounts', async () => {
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const { fetchMock } = mockServer(() => empty());
+    syncEngine.start();
+    session.set({ id: 'other', email: 'other@example.com' });
+    online.mockReturnValue(true);
+    await syncEngine.sync();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(syncEngine.error).toMatch(/different account/);
   });
 });

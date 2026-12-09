@@ -25,6 +25,7 @@ class SyncEngine {
   private queued = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private events: EventSource | null = null;
+  private ownerId: string | null = null;
   private interval: ReturnType<typeof setInterval> | undefined;
   onUnauthorized: () => void = () => {};
   readonly clientId = getClientId();
@@ -47,7 +48,10 @@ class SyncEngine {
   }
 
   async sync(): Promise<void> {
-    if (!session.token) return;
+    if (!session.active) return;
+    const ownerId = this.ownerId ?? session.user?.id;
+    if (!ownerId || session.user?.id !== ownerId)
+      return this.setStatus('error', 'The current session belongs to a different account');
     if (this.running) {
       this.queued = true;
       return;
@@ -57,7 +61,7 @@ class SyncEngine {
     this.setStatus('syncing');
     try {
       let more = true;
-      while (more) more = await this.syncOnce();
+      while (more) more = await this.syncOnce(ownerId);
       this.lastSyncedAt = Date.now();
       this.setStatus('idle');
     } catch (e) {
@@ -78,7 +82,7 @@ class SyncEngine {
     }
   }
 
-  private async syncOnce(): Promise<boolean> {
+  private async syncOnce(ownerId: string): Promise<boolean> {
     const since = (await getMeta<number>('seq')) ?? 0;
     const dirty = await db.notes.where('dirty').equals(1).limit(BATCH).toArray();
     const req: SyncRequest<Note['content']> = {
@@ -86,7 +90,9 @@ class SyncEngine {
       clientId: this.clientId,
       changes: dirty.map(stripLocal),
     };
-    const res = await api<SyncResponse<Note['content']>>('/api/sync', req);
+    const res = await api<SyncResponse<Note['content']>>('/api/sync', req, ownerId);
+    if (!session.active || session.user?.id !== ownerId)
+      throw new Error('The current session belongs to a different account');
     await db.transaction('rw', db.notes, db.meta, async () => {
       for (const sent of dirty) {
         const cur = await db.notes.get(sent.id);
@@ -105,12 +111,10 @@ class SyncEngine {
 
   start() {
     this.stop();
+    this.ownerId = session.user?.id ?? null;
     this.sync();
-    const token = session.token;
-    if (token) {
-      this.events = new EventSource(
-        `/api/events?token=${encodeURIComponent(token)}&clientId=${this.clientId}`,
-      );
+    if (session.active) {
+      this.events = new EventSource(`/api/events?clientId=${this.clientId}`);
       this.events.addEventListener('change', () => this.schedule(100));
       this.events.addEventListener('open', () => this.schedule(100));
     }
@@ -123,6 +127,7 @@ class SyncEngine {
   stop() {
     this.events?.close();
     this.events = null;
+    this.ownerId = null;
     clearInterval(this.interval);
     clearTimeout(this.timer);
     window.removeEventListener('online', this.handleOnline);

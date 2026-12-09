@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { AuthRequest, AuthResponse, ConfigResponse } from '@sheafly/shared';
 import { api, session } from '../lib/api';
+import { db, getMeta } from '../lib/db';
 
 const labelClass = 'flex flex-col gap-1.5 text-[13px] text-muted';
 const inputClass =
@@ -25,9 +26,31 @@ export function Auth({ onAuthed }: { onAuthed: () => void }) {
     setBusy(true);
     setError('');
     try {
+      const owner = session.user;
+      const unknownOwner =
+        !owner && ((await db.notes.count()) > 0 || !!(await getMeta<number>('seq')));
+      if (mode === 'signup' && (owner || unknownOwner))
+        throw new Error(
+          'This device has local notes for another account. Sign in to that account first.',
+        );
       const body: AuthRequest = { email, password };
       const res = await api<AuthResponse>(`/api/auth/${mode}`, body);
-      session.set(res.token, res.user);
+      if (owner && owner.id !== res.user.id) {
+        await api('/api/auth/logout', {});
+        throw new Error(
+          'This device has local notes for a different account. Sign in to that account first.',
+        );
+      }
+      if (
+        unknownOwner &&
+        !confirm(
+          `This device has local notes with an unknown owner. Only continue if they belong to ${res.user.email}; otherwise they could sync to the wrong account. Continue?`,
+        )
+      ) {
+        await api('/api/auth/logout', {});
+        throw new Error('Sign-in cancelled. Your local notes have not been changed.');
+      }
+      session.set(res.user);
       onAuthed();
     } catch (err) {
       setError(
