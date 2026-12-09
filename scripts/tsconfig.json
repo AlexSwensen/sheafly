@@ -11,5 +11,5 @@
     "strict": true,
     "skipLibCheck": true
   },
-  "include": ["dev.ts"]
+  "include": ["dev.ts", "dev-server.ts"]
 }

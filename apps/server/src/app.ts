@@ -7,6 +7,7 @@ import { registerAuthRoutes } from './routes/auth.ts';
 import { registerSyncRoutes } from './routes/sync.ts';
 import { registerEventRoutes } from './routes/events.ts';
 import { registerStaticRoutes } from './routes/static.ts';
+import type { SecureContextOptions } from 'node:tls';
 
 export interface AppOptions {
   db: Db;
@@ -15,6 +16,7 @@ export interface AppOptions {
   staticDir?: string;
   logger?: boolean;
   trustProxy?: boolean;
+  https?: SecureContextOptions;
   /** Reported by `/api/health`. */
   version?: string;
   auth?: AuthProvider;
@@ -66,6 +68,7 @@ export function buildApp(opts: AppOptions) {
       : false,
     bodyLimit: 50 * 1024 * 1024,
     trustProxy: opts.trustProxy ?? false,
+    ...(opts.https ? { https: opts.https } : {}),
   });
 
   const sse = createSseHub();
