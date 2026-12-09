@@ -90,8 +90,12 @@ describe('App', () => {
 
   it('opens search with Ctrl+K and toggles the sidebar with Ctrl+\\', async () => {
     signIn();
+    const addEventListener = vi.spyOn(window, 'addEventListener');
     render(<App />);
     await screen.findByText('ada@example.com');
+    await waitFor(() =>
+      expect(addEventListener).toHaveBeenCalledWith('keydown', expect.any(Function)),
+    );
 
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     expect(screen.getByRole('dialog', { name: 'Search' })).toBeTruthy();
