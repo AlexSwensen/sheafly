@@ -66,6 +66,11 @@ requires a reload when another tab changes the session. Logout waits for already
 writes before releasing the authentication lock. Editor changes are written immediately so an
 unmount cannot discard a pending debounce.
 
+If server logout fails, the user may lock the local workspace instead. This hides notes and stops
+sync but does not revoke the server cookie or encrypt notes on disk; signing back in requires a
+connection. Database recovery requires confirmation and checks the session under the auth lock
+before deleting local data.
+
 The provider exposes a session ID and expiry alongside the public user. Event streams are bound to
 that session, close on logout or expiry, and revalidate before notifications and heartbeats so
 revocation by another server is observed.

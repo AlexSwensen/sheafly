@@ -37,8 +37,9 @@ beforeEach(async () => {
   await db.meta.clear();
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  if (db.isOpen()) await db.transaction('rw', db.notes, db.meta, async () => {});
   localStorage.clear();
   sessionStorage.clear();
   window.location.hash = '';

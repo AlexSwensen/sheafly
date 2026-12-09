@@ -61,7 +61,12 @@ export function withAuthLock<T>(callback: () => Promise<T>): Promise<T> {
   return navigator.locks.request('notes.auth', callback);
 }
 
-export async function api<T>(path: string, body?: unknown, expectedUserId?: string): Promise<T> {
+export async function api<T>(
+  path: string,
+  body?: unknown,
+  expectedUserId?: string,
+  signal?: AbortSignal,
+): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const ownerId = expectedUserId ?? session.user?.id;
@@ -71,6 +76,7 @@ export async function api<T>(path: string, body?: unknown, expectedUserId?: stri
     headers,
     credentials: 'same-origin',
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new ApiError(res.status, data.error ?? `Request failed (${res.status})`);

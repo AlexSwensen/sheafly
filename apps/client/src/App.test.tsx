@@ -141,6 +141,70 @@ describe('App', () => {
     expect(session.user?.id).toBe('u1');
   });
 
+  it('offers to lock locally when server logout fails and preserves unsynced notes', async () => {
+    signIn();
+    await db.notes.add(makeNote({ id: 'page', title: 'Private', dirty: 1 }));
+    window.location.hash = '#/p/page';
+    const confirm = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(true);
+    vi.stubGlobal('confirm', confirm);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new TypeError('Failed to fetch'))),
+    );
+    const stop = vi.spyOn(syncEngine, 'stop');
+    render(<App />);
+    await screen.findByDisplayValue('Private');
+    fireEvent.click(screen.getByRole('button', { name: /Log out/ }));
+    expect(await screen.findByRole('heading', { name: 'Welcome back' })).toBeTruthy();
+    expect(confirm).toHaveBeenLastCalledWith(
+      expect.stringContaining('server session may still be active'),
+    );
+    expect(session.active).toBe(false);
+    expect(session.user?.id).toBe('u1');
+    expect(await db.notes.get('page')).toMatchObject({ title: 'Private', dirty: 1 });
+    expect(stop).toHaveBeenCalled();
+  });
+
+  it('keeps the workspace open when local locking is declined', async () => {
+    signIn();
+    await db.notes.add(makeNote({ id: 'page', title: 'Private', dirty: 0 }));
+    window.location.hash = '#/p/page';
+    vi.stubGlobal('confirm', () => false);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new TypeError('Failed to fetch'))),
+    );
+    render(<App />);
+    await screen.findByDisplayValue('Private');
+    fireEvent.click(screen.getByRole('button', { name: /Log out/ }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/auth/logout', expect.anything()));
+    await waitFor(() => expect(session.active).toBe(true));
+    expect(screen.getByDisplayValue('Private')).toBeTruthy();
+  });
+
+  it('offers local locking when a stalled logout reaches its timeout', async () => {
+    signIn();
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    const fetchMock = vi.fn(
+      (_path: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('Request timed out')));
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal('confirm', confirm);
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: /Log out/ }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    expect(timeout).toHaveBeenCalledWith(10_000);
+    controller.abort();
+    expect(await screen.findByRole('heading', { name: 'Welcome back' })).toBeTruthy();
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Request timed out'));
+    expect(session.active).toBe(false);
+  });
+
   it('blocks stale logout and closes the workspace after another tab signs in', async () => {
     signIn();
     const alert = vi.fn();

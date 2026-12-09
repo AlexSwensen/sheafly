@@ -25,8 +25,13 @@ export function registerEventRoutes(app: FastifyInstance, ctx: AppContext) {
     res.write(`retry: 3000\n\n`);
     const validate = async () => {
       if (Date.now() >= current.expiresAt) return false;
-      const latest = await ctx.auth.getSession(request);
-      return latest?.id === current.id && latest.expiresAt > Date.now();
+      try {
+        const latest = await ctx.auth.getSession(request);
+        return latest?.id === current.id && latest.expiresAt > Date.now();
+      } catch (error) {
+        req.log.error({ err: error }, 'Failed to validate event stream session');
+        return false;
+      }
     };
     const remove = ctx.sse.add(current.user.id, {
       res,

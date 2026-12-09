@@ -68,6 +68,8 @@ subsequent changes.
 
 Logging out preserves local notes and unsynced changes. Sign back in with the same account to sync
 them, or choose **Remove local notes** on the sign-in screen to erase them before switching accounts.
+If the server cannot be reached, you can lock the local workspace instead. This does not revoke the
+server session, which may remain valid until it expires, or encrypt notes stored on the device.
 
 ### Prebuilt images and Unraid
 

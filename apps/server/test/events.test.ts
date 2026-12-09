@@ -4,6 +4,7 @@ import type { ServerResponse } from 'node:http';
 import { get } from 'node:http';
 import Fastify from 'fastify';
 import { openDb } from '@sheafly/db';
+import { createAuthProvider } from '@sheafly/auth';
 import { createSseHub } from '../src/sse.ts';
 import { registerEventRoutes } from '../src/routes/events.ts';
 import type { AppContext } from '../src/app.ts';
@@ -290,6 +291,57 @@ describe('GET /api/events', () => {
     const otherCookie = (login.headers['set-cookie'] as string[])[0].split(';')[0];
     await sync(app, otherCookie, { changes: [note('n', 1)], clientId: 'other' });
     await stream.waitForEnd();
+  });
+
+  it('closes a stream whose session lookup fails without failing another client’s sync', async (t) => {
+    const db = openDb(':memory:');
+    const provider = createAuthProvider({ db, secret: 'test-secret', allowSignup: true });
+    let firstCookie = '';
+    let fail = false;
+    let firstLookups = 0;
+    let registered!: () => void;
+    const registration = new Promise<void>((resolve) => (registered = resolve));
+    const app = makeApp({
+      db,
+      auth: {
+        ...provider,
+        async getSession(request) {
+          if (request.headers.get('cookie') === firstCookie) {
+            if (fail) throw new Error('injected session lookup failure');
+            if (++firstLookups === 2) registered();
+          }
+          return provider.getSession(request);
+        },
+      },
+    });
+    firstCookie = await signup(app);
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { email: 'a@example.com', password: 'password123' },
+    });
+    assert.equal(login.statusCode, 200);
+    const secondCookie = (login.headers['set-cookie'] as string[])[0].split(';')[0];
+    const base = await app.listen({ port: 0, host: '127.0.0.1' });
+    t.after(async () => {
+      await app.close();
+      db.raw.close();
+    });
+    const first = await openStream(base, firstCookie, 'first');
+    const second = await openStream(base, secondCookie, 'second');
+    t.after(() => {
+      first.close();
+      second.close();
+    });
+    await first.waitFor(/retry/);
+    await second.waitFor(/retry/);
+    await registration;
+    fail = true;
+    const response = await sync(app, secondCookie, { changes: [note('n', 1)], clientId: 'other' });
+    assert.equal(response.statusCode, 200, response.body);
+    await first.waitForEnd();
+    await second.waitFor(/event: change/);
+    assert.equal(db.raw.prepare('SELECT count(*) AS count FROM notes').get()!.count, 1);
   });
 
   it('closes a stream when its session expires', async (t) => {

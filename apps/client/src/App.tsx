@@ -18,15 +18,15 @@ import { DatabaseError } from './components/DatabaseError';
 
 const NO_NOTES: LocalNote[] = [];
 
-async function logout(identity: SessionIdentity) {
+async function logout(identity: SessionIdentity, onLoggedOut: () => void) {
   try {
-    await withAuthLock(() => logoutLocked(identity));
+    await withAuthLock(() => logoutLocked(identity, onLoggedOut));
   } catch (error) {
     alert(error instanceof Error ? error.message : String(error));
   }
 }
 
-async function logoutLocked(identity: SessionIdentity) {
+async function logoutLocked(identity: SessionIdentity, onLoggedOut: () => void) {
   if (!isCurrentSession(identity))
     throw new Error('This workspace session has changed. Reload before logging out.');
   const unsynced = await db.notes.where('dirty').equals(1).count();
@@ -38,21 +38,33 @@ async function logoutLocked(identity: SessionIdentity) {
   )
     return;
   try {
-    await api('/api/auth/logout', {});
+    await api('/api/auth/logout', {}, undefined, AbortSignal.timeout(10_000));
   } catch (error) {
-    alert(error instanceof Error ? error.message : String(error));
-    return;
+    const message = error instanceof Error ? error.message : String(error);
+    if (
+      !confirm(
+        `Server logout failed: ${message}. Your server session may still be active. Lock this device instead? Local notes and unsynced changes will remain on this device.`,
+      )
+    )
+      return;
   }
   syncEngine.stop();
   if (!isCurrentSession(identity))
     throw new Error('This workspace session has changed. Reload before logging out.');
   session.invalidate();
+  onLoggedOut();
   await db.transaction('rw', db.notes, db.meta, async () => {});
   window.location.hash = '';
   window.location.reload();
 }
 
-function Workspace({ identity }: { identity: SessionIdentity }) {
+function Workspace({
+  identity,
+  onLoggedOut,
+}: {
+  identity: SessionIdentity;
+  onLoggedOut: () => void;
+}) {
   const hash = useHash();
   const [theme, toggleTheme] = useTheme();
   const [searchOpen, setSearchOpen] = useState(false);
@@ -165,7 +177,7 @@ function Workspace({ identity }: { identity: SessionIdentity }) {
           onToggleTheme={toggleTheme}
           onNavigate={go}
           onSearch={() => setSearchOpen(true)}
-          onLogout={() => logout(identity)}
+          onLogout={() => logout(identity, onLoggedOut)}
           onClose={() => setSidebarOpen(false)}
           expanded={expanded}
           setExpanded={setExpanded}
@@ -199,9 +211,11 @@ function Workspace({ identity }: { identity: SessionIdentity }) {
 function LocalDataGate({
   identity,
   onChanged,
+  onLoggedOut,
 }: {
   identity: SessionIdentity;
   onChanged: () => void;
+  onLoggedOut: () => void;
 }) {
   const [state, setState] = useState<
     { status: 'opening' | 'ready' } | { status: 'error'; error: unknown }
@@ -225,14 +239,17 @@ function LocalDataGate({
     };
   }, [identity, onChanged]);
 
-  if (state.status === 'error') return <DatabaseError error={state.error} />;
-  return state.status === 'ready' ? <Workspace identity={identity} /> : null;
+  if (state.status === 'error') return <DatabaseError error={state.error} identity={identity} />;
+  return state.status === 'ready' ? (
+    <Workspace identity={identity} onLoggedOut={onLoggedOut} />
+  ) : null;
 }
 
 export default function App() {
   const [identity, setIdentity] = useState(() => session.identity);
   const [changed, setChanged] = useState(false);
   const onChanged = useCallback(() => setChanged(true), []);
+  const onLoggedOut = useCallback(() => setIdentity(null), []);
   useEffect(() => {
     const check = () => {
       if (identity ? !isCurrentSession(identity) : !!session.identity) onChanged();
@@ -265,7 +282,7 @@ export default function App() {
               </button>
             </div>
           ) : identity ? (
-            <LocalDataGate identity={identity} onChanged={onChanged} />
+            <LocalDataGate identity={identity} onChanged={onChanged} onLoggedOut={onLoggedOut} />
           ) : (
             <Auth onAuthed={() => setIdentity(session.identity)} />
           ))}
