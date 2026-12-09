@@ -1,4 +1,5 @@
 import type { User } from '@sheafly/shared';
+import { uuid } from './uuid';
 
 export type { User };
 
@@ -16,7 +17,10 @@ export class ApiError extends Error {
 
 export const session = {
   get active() {
-    return localStorage.getItem(SESSION_KEY) === '1';
+    return !!this.generation;
+  },
+  get generation() {
+    return localStorage.getItem(SESSION_KEY);
   },
   get user(): User | null {
     const raw = localStorage.getItem(USER_KEY);
@@ -25,7 +29,7 @@ export const session = {
   set(user: User) {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.setItem(USER_KEY, JSON.stringify(user));
-    localStorage.setItem(SESSION_KEY, '1');
+    localStorage.setItem(SESSION_KEY, uuid());
   },
   invalidate() {
     localStorage.removeItem(TOKEN_KEY);
@@ -36,6 +40,12 @@ export const session = {
     localStorage.removeItem(USER_KEY);
   },
 };
+
+export function withAuthLock<T>(callback: () => Promise<T>): Promise<T> {
+  if (!window.isSecureContext || !navigator.locks)
+    throw new Error('Authentication requires HTTPS and a browser that supports Web Locks.');
+  return navigator.locks.request('notes.auth', callback);
+}
 
 export async function api<T>(path: string, body?: unknown, expectedUserId?: string): Promise<T> {
   const headers: Record<string, string> = {};

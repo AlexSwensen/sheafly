@@ -86,8 +86,28 @@ describe('syncEngine.sync', () => {
     resolveResponse(empty(1));
     await running;
     expect((await db.notes.get('dirty'))?.dirty).toBe(1);
-    expect(syncEngine.error).toMatch(/different account/);
+    expect(syncEngine.status).not.toBe('idle');
   });
+
+  it.each([200, 401])(
+    'ignores a stale %s response after the same account signs in again',
+    async (status) => {
+      await db.notes.add(makeNote({ id: 'dirty', dirty: 1 }));
+      let resolveResponse!: (response: Response) => void;
+      const { fetchMock } = mockServer(() => new Promise((resolve) => (resolveResponse = resolve)));
+      const onUnauthorized = vi.fn();
+      syncEngine.onUnauthorized = onUnauthorized;
+      const running = syncEngine.sync();
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+      session.set({ id: 'u1', email: 'a@example.com' });
+      resolveResponse(status === 200 ? empty(1) : jsonResponse({ error: 'Unauthorized' }, 401));
+      await running;
+      expect((await db.notes.get('dirty'))?.dirty).toBe(1);
+      expect(await getMeta('seq')).toBeUndefined();
+      expect(onUnauthorized).not.toHaveBeenCalled();
+      expect(session.active).toBe(true);
+    },
+  );
 
   it('keeps the dirty flag if the note was edited while the request was in flight', async () => {
     await db.notes.add(makeNote({ id: 'n', dirty: 1, updatedAt: 100 }));

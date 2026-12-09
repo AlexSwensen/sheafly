@@ -1,6 +1,6 @@
 import type { SyncRequest, SyncResponse } from '@sheafly/shared';
 import { db, getMeta, setMeta, stripLocal, type Note } from './db';
-import { api, ApiError, session } from './api';
+import { api, ApiError, session, withAuthLock } from './api';
 import { uuid } from './uuid';
 
 export type SyncStatus = 'idle' | 'syncing' | 'offline' | 'error';
@@ -48,7 +48,8 @@ class SyncEngine {
   }
 
   async sync(): Promise<void> {
-    if (!session.active) return;
+    const generation = session.generation;
+    if (!generation) return;
     const ownerId = this.ownerId ?? session.user?.id;
     if (!ownerId || session.user?.id !== ownerId)
       return this.setStatus('error', 'The current session belongs to a different account');
@@ -61,13 +62,18 @@ class SyncEngine {
     this.setStatus('syncing');
     try {
       let more = true;
-      while (more) more = await this.syncOnce(ownerId);
+      while (more) more = await this.syncOnce(ownerId, generation);
+      if (session.generation !== generation) return;
       this.lastSyncedAt = Date.now();
       this.setStatus('idle');
     } catch (e) {
+      if (session.generation !== generation) return;
       if (e instanceof ApiError && e.status === 401) {
-        this.setStatus('error', 'Session expired');
-        this.onUnauthorized();
+        await withAuthLock(async () => {
+          if (session.generation !== generation) return;
+          this.setStatus('error', 'Session expired');
+          this.onUnauthorized();
+        });
       } else if (e instanceof TypeError || !navigator.onLine) {
         this.setStatus('offline');
       } else {
@@ -82,7 +88,7 @@ class SyncEngine {
     }
   }
 
-  private async syncOnce(ownerId: string): Promise<boolean> {
+  private async syncOnce(ownerId: string, generation: string): Promise<boolean> {
     const since = (await getMeta<number>('seq')) ?? 0;
     const dirty = await db.notes.where('dirty').equals(1).limit(BATCH).toArray();
     const req: SyncRequest<Note['content']> = {
@@ -91,20 +97,24 @@ class SyncEngine {
       changes: dirty.map(stripLocal),
     };
     const res = await api<SyncResponse<Note['content']>>('/api/sync', req, ownerId);
-    if (!session.active || session.user?.id !== ownerId)
+    if (session.generation !== generation || session.user?.id !== ownerId)
       throw new Error('The current session belongs to a different account');
-    await db.transaction('rw', db.notes, db.meta, async () => {
-      for (const sent of dirty) {
-        const cur = await db.notes.get(sent.id);
-        // Only clear the flag if it wasn't edited again while the request was in flight.
-        if (cur && cur.updatedAt === sent.updatedAt) await db.notes.update(sent.id, { dirty: 0 });
-      }
-      for (const remote of res.changes) {
-        const cur = await db.notes.get(remote.id);
-        if (cur?.dirty && cur.updatedAt > remote.updatedAt) continue;
-        await db.notes.put({ ...remote, dirty: 0 });
-      }
-      await setMeta('seq', res.seq);
+    await withAuthLock(async () => {
+      await db.transaction('rw', db.notes, db.meta, async () => {
+        if (session.generation !== generation || session.user?.id !== ownerId)
+          throw new Error('The current session belongs to a different account');
+        for (const sent of dirty) {
+          const cur = await db.notes.get(sent.id);
+          // Only clear the flag if it wasn't edited again while the request was in flight.
+          if (cur && cur.updatedAt === sent.updatedAt) await db.notes.update(sent.id, { dirty: 0 });
+        }
+        for (const remote of res.changes) {
+          const cur = await db.notes.get(remote.id);
+          if (cur?.dirty && cur.updatedAt > remote.updatedAt) continue;
+          await db.notes.put({ ...remote, dirty: 0 });
+        }
+        await setMeta('seq', res.seq);
+      });
     });
     return res.more || dirty.length === BATCH;
   }

@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { afterEach, beforeEach } from 'vitest';
+import { afterEach, beforeEach, vi } from 'vitest';
 import { cleanup } from '@testing-library/react';
 import { db } from '../lib/db';
 
@@ -11,6 +11,21 @@ Range.prototype.getBoundingClientRect = () => new DOMRect();
 document.elementFromPoint = () => null;
 
 beforeEach(async () => {
+  vi.stubGlobal('isSecureContext', true);
+  let queue = Promise.resolve();
+  Object.defineProperty(navigator, 'locks', {
+    configurable: true,
+    value: {
+      request: (_name: string, callback: () => Promise<unknown>) => {
+        const result = queue.then(callback);
+        queue = result.then(
+          () => {},
+          () => {},
+        );
+        return result;
+      },
+    },
+  });
   await db.notes.clear();
   await db.meta.clear();
 });

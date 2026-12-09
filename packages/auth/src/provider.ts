@@ -4,7 +4,7 @@ export interface AuthUser {
 }
 
 export interface AuthProvider {
-  signupOpen(): boolean;
+  signupOpen(): Promise<boolean>;
   handle(request: Request, ip: string): Promise<Response>;
   getUser(request: Request): Promise<AuthUser | null>;
 }

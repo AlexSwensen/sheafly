@@ -1,4 +1,5 @@
 import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify';
+import rateLimit from '@fastify/rate-limit';
 import type { Db } from '@sheafly/db';
 import { createAuthProvider, type AuthProvider } from '@sheafly/auth';
 import { createSseHub, type SseHub } from './sse.ts';
@@ -76,6 +77,19 @@ export function buildApp(opts: AppOptions) {
   };
 
   app.addHook('onRequest', async (req, reply) => {
+    const path = req.url.split('?')[0];
+    if (
+      (path.startsWith('/api/auth/') ||
+        path === '/api/me' ||
+        path === '/api/sync' ||
+        path === '/api/events') &&
+      req.protocol !== 'https'
+    ) {
+      const localHost = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(req.hostname);
+      const localIp = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.ip);
+      if (!localHost || !localIp)
+        return reply.code(403).send({ error: 'HTTPS is required for authentication' });
+    }
     if (req.method === 'GET' || req.method === 'HEAD') return;
     const origin = req.headers.origin;
     if (origin && origin !== new URL(`${req.protocol}://${req.host}`).origin)
@@ -83,7 +97,16 @@ export function buildApp(opts: AppOptions) {
   });
 
   app.get('/api/health', async () => ({ ok: true, version: opts.version ?? 'dev' }));
-  registerAuthRoutes(app, ctx);
+  app.register(async (scope) => {
+    await scope.register(rateLimit, {
+      global: false,
+      errorResponseBuilder: (_req, context) => ({
+        statusCode: 429,
+        error: `Too many requests. Try again in ${context.after}.`,
+      }),
+    });
+    registerAuthRoutes(scope, ctx);
+  });
   registerSyncRoutes(app, ctx);
   registerEventRoutes(app, ctx);
   registerStaticRoutes(app, opts.staticDir);

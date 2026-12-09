@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Auth } from './Auth';
 import { session } from '../lib/api';
 import { jsonResponse, makeNote } from '../test/factories';
-import { db, setMeta } from '../lib/db';
+import { db, getMeta, setMeta } from '../lib/db';
 
 /** Answers `/api/config` with `allowSignup` and every other call with `respond`. */
 function mockApi(
@@ -136,6 +136,52 @@ describe('Auth', () => {
     await user.click(screen.getByRole('button', { name: 'Log in' }));
     await waitFor(() => expect(onAuthed).toHaveBeenCalledOnce());
     expect(session.user?.id).toBe('new');
+    expect(await getMeta('seq')).toBeUndefined();
+  });
+
+  it('offers local database recovery when signed out', async () => {
+    vi.spyOn(db.notes, 'count').mockRejectedValueOnce(new Error('database unavailable'));
+    mockApi(() => jsonResponse({ user: { id: 'u1', email: 'a@example.com' } }));
+    render(<Auth onAuthed={() => {}} />);
+    const user = await fillIn('a@example.com', 'password123');
+    await user.click(screen.getByRole('button', { name: 'Log in' }));
+    expect(await screen.findByRole('button', { name: 'Reset local data' })).toBeTruthy();
+    expect(session.active).toBe(false);
+  });
+
+  it('serializes competing sign-ins before claiming the local database', async () => {
+    let finishFirst!: (response: Response) => void;
+    const fetchMock = mockApi((path, body) => {
+      if (path === '/api/auth/logout') return jsonResponse({ success: true });
+      const email = (body as { email: string }).email;
+      if (email === 'first@example.com') return new Promise((resolve) => (finishFirst = resolve));
+      return jsonResponse({ user: { id: 'second', email } });
+    });
+    const first = render(<Auth onAuthed={() => {}} />);
+    const second = render(<Auth onAuthed={() => {}} />);
+    for (const [view, email] of [
+      [first, 'first@example.com'],
+      [second, 'second@example.com'],
+    ] as const) {
+      fireEvent.change(within(view.container).getByLabelText('Email'), {
+        target: { value: email },
+      });
+      fireEvent.change(within(view.container).getByLabelText('Password'), {
+        target: { value: 'password123' },
+      });
+    }
+    fireEvent.click(within(first.container).getByRole('button', { name: 'Log in' }));
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.filter(([path]) => path === '/api/auth/login')).toHaveLength(1),
+    );
+    fireEvent.click(within(second.container).getByRole('button', { name: 'Log in' }));
+    expect(fetchMock.mock.calls.filter(([path]) => path === '/api/auth/login')).toHaveLength(1);
+    finishFirst(jsonResponse({ user: { id: 'first', email: 'first@example.com' } }));
+    expect((await within(second.container).findByRole('alert')).textContent).toMatch(
+      /different account/,
+    );
+    expect(await getMeta('owner')).toBe('first');
+    expect(session.user?.id).toBe('first');
   });
 
   it('explains when the server cannot be reached', async () => {

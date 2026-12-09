@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { db, getMeta, noteTitle, setMeta, stripLocal } from './db';
+import { claimLocalOwnership, db, getMeta, noteTitle, setMeta, stripLocal } from './db';
 import { makeNote } from '../test/factories';
 
 describe('noteTitle', () => {
@@ -25,6 +25,24 @@ describe('stripLocal', () => {
 describe('meta store', () => {
   it('returns undefined for unknown keys', async () => {
     expect(await getMeta('missing')).toBeUndefined();
+  });
+
+  describe('local ownership', () => {
+    it('atomically permits only one account to claim an unowned database', async () => {
+      const results = await Promise.all([claimLocalOwnership('one'), claimLocalOwnership('two')]);
+      expect(results.filter(Boolean)).toHaveLength(1);
+      expect(['one', 'two']).toContain(await getMeta('owner'));
+    });
+
+    it('preserves dirty notes and clears the cursor when adopting confirmed ownerless data', async () => {
+      await db.notes.add(makeNote({ id: 'dirty', dirty: 1 }));
+      await setMeta('seq', 123);
+      expect(await claimLocalOwnership('one')).toBe(false);
+      expect(await claimLocalOwnership('one', undefined, true)).toBe(true);
+      expect(await getMeta('seq')).toBeUndefined();
+      expect((await db.notes.get('dirty'))?.dirty).toBe(1);
+      expect(await claimLocalOwnership('two')).toBe(false);
+    });
   });
 
   it('round-trips and overwrites values', async () => {

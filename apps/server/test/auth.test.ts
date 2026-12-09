@@ -119,4 +119,38 @@ describe('legacy authentication migration', () => {
     await app.close();
     db.raw.close();
   });
+
+  it('rolls back a failed credential insert and permits first signup to be retried', async () => {
+    const db = openDb(':memory:');
+    const app = makeApp({ db, allowSignup: false });
+    db.raw.exec(`
+      CREATE TRIGGER reject_test_account BEFORE INSERT ON account
+      BEGIN SELECT RAISE(FAIL, 'injected credential failure'); END;
+    `);
+    const payload = { email: 'new@example.com', password: 'password123' };
+    const signup = app.inject({ method: 'POST', url: '/api/auth/signup', payload });
+    const deadline = Date.now() + 2000;
+    while (!db.raw.isTransaction && Date.now() < deadline)
+      await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(db.raw.isTransaction, true);
+    const unrelated = db.exclusive(() =>
+      db.raw.prepare("INSERT INTO meta (key, value) VALUES ('test.unrelated', 'kept')").run(),
+    );
+    const failed = await signup;
+    await unrelated;
+    assert.notEqual(failed.statusCode, 200);
+    assert.equal(
+      db.raw.prepare("SELECT value FROM meta WHERE key = 'test.unrelated'").get()!.value,
+      'kept',
+    );
+    assert.equal(db.userCount(), 0);
+    assert.equal(db.raw.prepare('SELECT COUNT(*) AS n FROM user').get()!.n, 0);
+    assert.equal(db.raw.prepare('SELECT COUNT(*) AS n FROM account').get()!.n, 0);
+    assert.equal((await app.inject({ url: '/api/config' })).json().allowSignup, true);
+    db.raw.exec('DROP TRIGGER reject_test_account');
+    const retry = await app.inject({ method: 'POST', url: '/api/auth/signup', payload });
+    assert.equal(retry.statusCode, 200, retry.body);
+    await app.close();
+    db.raw.close();
+  });
 });

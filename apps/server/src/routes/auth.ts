@@ -4,20 +4,24 @@ import { toAuthRequest, type AppContext } from '../app.ts';
 
 export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext) {
   app.get('/api/config', async (): Promise<ConfigResponse> => ({
-    allowSignup: ctx.auth.signupOpen(),
+    allowSignup: await ctx.auth.signupOpen(),
   }));
 
   for (const path of ['/api/auth/signup', '/api/auth/login', '/api/auth/logout']) {
-    app.post(path, async (req, reply) => {
-      const result = await ctx.auth.handle(toAuthRequest(req, true), req.ip);
-      reply.code(result.status);
-      for (const [key, value] of result.headers) {
-        if (key !== 'set-cookie' && key !== 'content-length') reply.header(key, value);
-      }
-      const cookies = result.headers.getSetCookie();
-      if (cookies.length) reply.header('set-cookie', cookies);
-      return reply.send(await result.text());
-    });
+    app.post(
+      path,
+      { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+      async (req, reply) => {
+        const result = await ctx.auth.handle(toAuthRequest(req, true), req.ip);
+        reply.code(result.status);
+        for (const [key, value] of result.headers) {
+          if (key !== 'set-cookie' && key !== 'content-length') reply.header(key, value);
+        }
+        const cookies = result.headers.getSetCookie();
+        if (cookies.length) reply.header('set-cookie', cookies);
+        return reply.send(await result.text());
+      },
+    );
   }
 
   app.get('/api/me', async (req, reply) => {

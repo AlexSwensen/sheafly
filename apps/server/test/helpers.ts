@@ -45,11 +45,13 @@ export async function signup(app: TestApp, email = 'a@example.com', password = '
   return (Array.isArray(cookies) ? cookies[0] : cookies).split(';')[0];
 }
 
-export function sync(app: TestApp, token: string, payload: object) {
+export async function sync(app: TestApp, token: string, payload: object) {
+  const me = await app.inject({ url: '/api/me', headers: { cookie: token } });
+  assert.equal(me.statusCode, 200, me.body);
   return app.inject({
     method: 'POST',
     url: '/api/sync',
-    headers: { cookie: token },
+    headers: { cookie: token, 'x-sheafly-user': me.json().id },
     payload,
   });
 }

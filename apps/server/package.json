@@ -19,6 +19,7 @@
     "node": ">=26"
   },
   "dependencies": {
+    "@fastify/rate-limit": "^11.3.0",
     "@fastify/static": "^10.1.8",
     "@sheafly/auth": "*",
     "@sheafly/db": "*",

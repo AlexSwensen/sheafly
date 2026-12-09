@@ -25,6 +25,21 @@ export function openDb(file: string) {
   migrate(db, { migrationsFolder: fileURLToPath(new URL('../drizzle', import.meta.url)) });
 
   const seqValue = sql<number>`CAST(${meta.value} AS INTEGER)`;
+  let queue = Promise.resolve();
+
+  async function exclusive<T>(operation: () => T | Promise<T>): Promise<T> {
+    const previous = queue;
+    let release!: () => void;
+    queue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      release();
+    }
+  }
 
   function rowToNote(r: NoteRow): Note & { seq: number } {
     const { userId: _, content, ...rest } = r;
@@ -34,6 +49,7 @@ export function openDb(file: string) {
   return {
     raw: sqlite,
     drizzle: db,
+    exclusive,
     userByEmail: (email: string) => db.query.users.findFirst({ where: { email } }).sync(),
     userById: (id: string) => db.query.users.findFirst({ where: { id } }).sync(),
     userCount: () => db.select({ n: count() }).from(users).get()!.n,

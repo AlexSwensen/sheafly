@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '@sheafly/db';
 import { buildApp } from '../src/app.ts';
-import { makeApp as makeTestApp } from './helpers.ts';
+import { makeApp as makeTestApp, sync as syncRequest } from './helpers.ts';
 
 function makeApp(allowSignup = true) {
   return makeTestApp({ allowSignup });
@@ -86,13 +86,7 @@ test('sync push/pull with last-writer-wins and user isolation', async () => {
   const app = makeApp();
   const a = await signup(app, 'a@example.com');
   const b = await signup(app, 'b@example.com');
-  const sync = (token: string, payload: object) =>
-    app.inject({
-      method: 'POST',
-      url: '/api/sync',
-      headers: { cookie: token },
-      payload,
-    });
+  const sync = (token: string, payload: object) => syncRequest(app, token, payload);
 
   let r = await sync(a, { since: 0, changes: [note('n1', 100), note('n2', 100)] });
   assert.equal(r.statusCode, 200);

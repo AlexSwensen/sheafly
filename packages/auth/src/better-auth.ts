@@ -14,7 +14,7 @@ interface LegacyUser {
 }
 
 const retiredHash = 'retired';
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const emailPattern = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/;
 
 function migrateUsers(db: Db, allowSignup: boolean) {
   db.raw.exec('BEGIN IMMEDIATE');
@@ -90,7 +90,7 @@ export function createAuthProvider(options: {
   }
 
   const provider: AuthProvider = {
-    signupOpen,
+    signupOpen: () => db.exclusive(signupOpen),
     async getUser(request) {
       const current = await forRequest(request).api.getSession({ headers: request.headers });
       if (!current) return null;
@@ -118,7 +118,7 @@ export function createAuthProvider(options: {
         if (path === '/api/auth/signup' && !signupOpen())
           return Response.json({ error: 'Sign-ups are disabled on this server' }, { status: 403 });
         if (path === '/api/auth/signup') {
-          if (typeof email !== 'string' || !emailPattern.test(email) || email.length > 254)
+          if (typeof email !== 'string' || email.length > 254 || !emailPattern.test(email))
             return Response.json({ error: 'Enter a valid email' }, { status: 400 });
           if (typeof password !== 'string' || password.length < 8 || password.length > 256)
             return Response.json(
@@ -198,22 +198,25 @@ export function createAuthProvider(options: {
       );
     },
   };
-  let signupQueue = Promise.resolve();
   return {
     ...provider,
+    getUser(request) {
+      return db.exclusive(() => provider.getUser(request));
+    },
     async handle(request, ip) {
-      if (new URL(request.url).pathname !== '/api/auth/signup') return provider.handle(request, ip);
-      const previous = signupQueue;
-      let release!: () => void;
-      signupQueue = new Promise<void>((resolve) => {
-        release = resolve;
+      return db.exclusive(async () => {
+        if (new URL(request.url).pathname !== '/api/auth/signup')
+          return provider.handle(request, ip);
+        db.raw.exec('BEGIN IMMEDIATE');
+        try {
+          const response = await provider.handle(request, ip);
+          db.raw.exec(response.ok ? 'COMMIT' : 'ROLLBACK');
+          return response;
+        } catch (error) {
+          db.raw.exec('ROLLBACK');
+          throw error;
+        }
       });
-      await previous;
-      try {
-        return await provider.handle(request, ip);
-      } finally {
-        release();
-      }
     },
   };
 }

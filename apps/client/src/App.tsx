@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, type LocalNote } from './lib/db';
-import { api, session } from './lib/api';
+import { api, session, withAuthLock } from './lib/api';
 import { syncEngine } from './lib/sync';
 import { searchIndex } from './lib/search';
 import { useHash, navigate } from './hooks/useHash';
@@ -18,6 +18,14 @@ import { DatabaseError } from './components/DatabaseError';
 const NO_NOTES: LocalNote[] = [];
 
 async function logout() {
+  try {
+    await withAuthLock(logoutLocked);
+  } catch (error) {
+    alert(error instanceof Error ? error.message : String(error));
+  }
+}
+
+async function logoutLocked() {
   const unsynced = await db.notes.where('dirty').equals(1).count();
   if (
     unsynced &&
@@ -205,32 +213,22 @@ function LocalDataGate() {
 
 export default function App() {
   const [authed, setAuthed] = useState(() => session.active && !!session.user);
-  const [showHttpWarning, setShowHttpWarning] = useState(
-    () => !window.isSecureContext && !localStorage.getItem('notes.httpWarningDismissed'),
-  );
-  const dismissHttpWarning = () => {
-    localStorage.setItem('notes.httpWarningDismissed', '1');
-    setShowHttpWarning(false);
-  };
-
+  const authAvailable = window.isSecureContext && !!navigator.locks;
   return (
     <div className="flex flex-col h-full">
-      {showHttpWarning && (
+      {!authAvailable && (
         <div
           role="alert"
           className="flex items-center gap-3 px-4 py-2 text-sm bg-mark text-fg border-b border-line"
         >
           <span className="flex-1">
-            This page isn't served over HTTPS, so offline mode and installing as an app are
-            unavailable. Use a reverse proxy with TLS or Tailscale to enable them.
+            Authentication requires HTTPS and a browser that supports Web Locks. Use a reverse proxy
+            with TLS or Tailscale.
           </span>
-          <button className="icon-btn" title="Dismiss" onClick={dismissHttpWarning}>
-            ✕
-          </button>
         </div>
       )}
       <div className="flex-1 min-h-0">
-        {authed ? <LocalDataGate /> : <Auth onAuthed={() => setAuthed(true)} />}
+        {authAvailable && (authed ? <LocalDataGate /> : <Auth onAuthed={() => setAuthed(true)} />)}
       </div>
     </div>
   );

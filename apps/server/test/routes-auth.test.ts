@@ -45,6 +45,7 @@ describe('POST /api/auth/signup', () => {
     ['email without domain', { email: 'nobody@', password: 'password123' }],
     ['email with spaces', { email: 'a b@example.com', password: 'password123' }],
     ['overlong email', { email: `${'a'.repeat(250)}@example.com`, password: 'password123' }],
+    ['regex stress input', { email: `!@!.${'!.'.repeat(10000)}`, password: 'password123' }],
   ] as const) {
     it(`rejects an invalid email (${label})`, async () => {
       const res = await post(makeApp(), '/api/auth/signup', payload);
@@ -132,6 +133,14 @@ describe('POST /api/auth/login', () => {
     const res = await post(app, '/api/auth/login', { email: 'x@example.com', password: 'wrong' });
     assert.equal(res.statusCode, 429);
   });
+
+  it('rate limits invalid requests before authentication validation', async () => {
+    const app = makeApp();
+    for (let i = 0; i < 20; i++) {
+      assert.equal((await post(app, '/api/auth/login', {})).statusCode, 400);
+    }
+    assert.equal((await post(app, '/api/auth/login', {})).statusCode, 429);
+  });
 });
 
 describe('GET /api/me', () => {
@@ -188,6 +197,27 @@ describe('cookie session protections', () => {
       payload: { changes: [] },
     });
     assert.equal(mismatch.statusCode, 409);
+    const missing = await app.inject({
+      method: 'POST',
+      url: '/api/sync',
+      headers: { cookie },
+      payload: { changes: [] },
+    });
+    assert.equal(missing.statusCode, 409);
+  });
+
+  it('rejects remote HTTP even with a forged localhost host header', async () => {
+    const app = makeApp();
+    for (const host of ['notes.example.com', 'localhost']) {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        remoteAddress: '192.0.2.1',
+        headers: { host },
+        payload: { email: 'a@example.com', password: 'password123' },
+      });
+      assert.equal(response.statusCode, 403);
+    }
   });
 
   it('marks HTTPS cookies secure behind a trusted proxy', async () => {

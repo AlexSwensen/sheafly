@@ -140,17 +140,13 @@ describe('App', () => {
     vi.mocked(db.open).mockRestore();
   });
 
-  it('warns when not served over HTTPS until dismissed', () => {
+  it('blocks the workspace and login when not served over HTTPS', () => {
     vi.stubGlobal('isSecureContext', false);
-    const { unmount } = render(<App />);
-
-    expect(screen.getByRole('alert').textContent).toContain("isn't served over HTTPS");
-    fireEvent.click(screen.getByTitle('Dismiss'));
-    expect(screen.queryByRole('alert')).toBeNull();
-
-    unmount();
+    signIn();
     render(<App />);
-    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toContain('requires HTTPS');
+    expect(screen.queryByRole('heading', { name: 'Welcome back' })).toBeNull();
+    expect(syncEngine.start).not.toHaveBeenCalled();
   });
 
   it('shows no warning over HTTPS', () => {

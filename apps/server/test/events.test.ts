@@ -1,7 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ServerResponse } from 'node:http';
+import { get } from 'node:http';
+import Fastify from 'fastify';
+import { openDb } from '@sheafly/db';
 import { createSseHub } from '../src/sse.ts';
+import { registerEventRoutes } from '../src/routes/events.ts';
+import type { AppContext } from '../src/app.ts';
 import { makeApp, note, signup, sync } from './helpers.ts';
 
 function fakeStream(clientId: string) {
@@ -92,6 +97,69 @@ async function openStream(base: string, token: string, clientId: string) {
 }
 
 describe('GET /api/events', () => {
+  it('cleans up disconnected streams, including during pending authentication', async (t) => {
+    const app = Fastify();
+    const db = openDb(':memory:');
+    const hub = createSseHub();
+    let added = 0;
+    let removed = 0;
+    let signalRemoved!: () => void;
+    const removal = new Promise<void>((resolve) => (signalRemoved = resolve));
+    const originalAdd = hub.add;
+    hub.add = (...args) => {
+      added++;
+      const remove = originalAdd(...args);
+      return () => {
+        remove();
+        removed++;
+        signalRemoved();
+      };
+    };
+    let finishAuth!: () => void;
+    let started!: () => void;
+    let disconnected!: () => void;
+    const authStarted = new Promise<void>((resolve) => (started = resolve));
+    const closed = new Promise<void>((resolve) => (disconnected = resolve));
+    const authWait = new Promise<void>((resolve) => (finishAuth = resolve));
+    const ctx: AppContext = {
+      db,
+      sse: hub,
+      auth: {
+        signupOpen: async () => true,
+        handle: async () => new Response(),
+        getUser: async () => null,
+      },
+      async requireUser(_req, reply) {
+        reply.raw.once('close', disconnected);
+        started();
+        await authWait;
+        return 'u1';
+      },
+    };
+    registerEventRoutes(app, ctx);
+    const base = await app.listen({ port: 0, host: '127.0.0.1' });
+    t.after(async () => {
+      await app.close();
+      db.raw.close();
+    });
+    const req = get(`${base}/api/events`);
+    req.on('error', () => {});
+    await authStarted;
+    req.destroy();
+    await closed;
+    finishAuth();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(added, 0);
+
+    const stream = await openStream(base, '', 'live');
+    t.after(() => stream.close());
+    await stream.waitFor(/retry: 3000/);
+    assert.equal(added, 1);
+    stream.close();
+    await removal;
+    assert.equal(removed, 1);
+  });
+
   it('rejects missing or invalid tokens', async () => {
     const app = makeApp();
     assert.equal((await app.inject({ url: '/api/events' })).statusCode, 401);

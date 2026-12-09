@@ -4,7 +4,7 @@
 
 - Preserve existing user IDs, email addresses, notes and passwords. Existing bearer sessions require
   a fresh login; IndexedDB is not deleted on upgrade.
-- Use cookie sessions and Better Auth's built-in rate limiting. The public application API is
+- Use cookie sessions, route-level rate limiting and Better Auth's built-in rate limiting. The public application API is
   provider-neutral; `packages/auth/src/provider.ts` is the server-side contract and
   `packages/auth/src/better-auth.ts` implements it. The client does not import Better Auth.
 - Keep all Drizzle schemas and migrations in `packages/db`. Phase 1 is additive: `notes.user_id`
@@ -37,16 +37,25 @@ atomically with a non-credential placeholder. A separate trigger enforces the di
 even if multiple requests race for the first account. Runtime startup writes that setting to `meta`.
 All server instances sharing a database must use the same signup configuration.
 
+Signup runs in an explicitly awaited SQLite transaction. Since node:sqlite exposes a synchronous
+connection, all server database accesses must use the database's exclusive queue while signup can
+be in progress; otherwise unrelated writes could accidentally join the transaction. The auth
+provider queues its own operations, and sync queues its database work. Do not enable the Drizzle
+adapter's async transaction callback on node:sqlite.
+
 ## Sessions and local data
 
 Better Auth issues HTTP-only, same-site cookies with a 90-day expiry. HTTPS cookies are secure;
-HTTP cookies remain usable for local/self-hosted HTTP deployments. Behind a reverse proxy,
-`TRUST_PROXY=true` is required for the server to detect HTTPS and the actual client IP. The proxy
-must replace forwarded headers and direct access to the server should be restricted.
+authentication and sync require HTTPS, except for loopback HTTP connections to localhost.
+The application still listens on HTTP by default; remote access requires TLS termination. Behind a
+reverse proxy, `TRUST_PROXY=true` is required for the server to detect HTTPS and the actual client
+IP. The proxy must replace forwarded headers and direct access to the server should be restricted.
+The browser must support Web Locks to coordinate authentication across tabs.
 
 The browser retains `notes.user` as the local data owner and uses `notes.session` as an offline
-session indicator. Legacy `notes.token` is not used and is removed when a session is invalidated or
-a user signs in. After expiration, a different account cannot sign in over that local data; sign
+session generation. Legacy `notes.token` is not used and is removed when a session is invalidated or
+a user signs in. IndexedDB also records its owner atomically; adopting ownerless data clears its
+sync cursor but preserves local changes. After expiration, a different account cannot sign in over that local data; sign
 back into the original account and explicitly log out to clear it. Sync also sends the cached owner
 ID so an account change in another tab cannot upload local edits to the wrong account.
 If the cached owner is missing but local data exists, the user must confirm the account before

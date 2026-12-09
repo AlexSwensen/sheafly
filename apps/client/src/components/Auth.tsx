@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { AuthRequest, AuthResponse, ConfigResponse } from '@sheafly/shared';
-import { api, session } from '../lib/api';
-import { db, getMeta } from '../lib/db';
+import { api, session, withAuthLock } from '../lib/api';
+import { claimLocalOwnership, localOwnership } from '../lib/db';
+import { DatabaseError } from './DatabaseError';
 
 const labelClass = 'flex flex-col gap-1.5 text-[13px] text-muted';
 const inputClass =
@@ -14,6 +15,7 @@ export function Auth({ onAuthed }: { onAuthed: () => void }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [databaseError, setDatabaseError] = useState<{ error: unknown } | null>(null);
 
   useEffect(() => {
     api<ConfigResponse>('/api/config')
@@ -26,32 +28,48 @@ export function Auth({ onAuthed }: { onAuthed: () => void }) {
     setBusy(true);
     setError('');
     try {
-      const owner = session.user;
-      const unknownOwner =
-        !owner && ((await db.notes.count()) > 0 || !!(await getMeta<number>('seq')));
-      if (mode === 'signup' && (owner || unknownOwner))
-        throw new Error(
-          'This device has local notes for another account. Sign in to that account first.',
-        );
-      const body: AuthRequest = { email, password };
-      const res = await api<AuthResponse>(`/api/auth/${mode}`, body);
-      if (owner && owner.id !== res.user.id) {
-        await api('/api/auth/logout', {});
-        throw new Error(
-          'This device has local notes for a different account. Sign in to that account first.',
-        );
-      }
-      if (
-        unknownOwner &&
-        !confirm(
-          `This device has local notes with an unknown owner. Only continue if they belong to ${res.user.email}; otherwise they could sync to the wrong account. Continue?`,
-        )
-      ) {
-        await api('/api/auth/logout', {});
-        throw new Error('Sign-in cancelled. Your local notes have not been changed.');
-      }
-      session.set(res.user);
-      onAuthed();
+      await withAuthLock(async () => {
+        const owner = session.user;
+        let local: Awaited<ReturnType<typeof localOwnership>>;
+        try {
+          local = await localOwnership();
+        } catch (error) {
+          setDatabaseError({ error });
+          return;
+        }
+        const unknownOwner = !owner && !local.ownerId && local.hasData;
+        if (mode === 'signup' && (owner || local.ownerId || unknownOwner))
+          throw new Error(
+            'This device has local notes for another account. Sign in to that account first.',
+          );
+        const body: AuthRequest = { email, password };
+        const res = await api<AuthResponse>(`/api/auth/${mode}`, body);
+        if (
+          unknownOwner &&
+          !confirm(
+            `This device has local notes with an unknown owner. Only continue if they belong to ${res.user.email}; otherwise they could sync to the wrong account. Continue?`,
+          )
+        ) {
+          await api('/api/auth/logout', {});
+          throw new Error('Sign-in cancelled. Your local notes have not been changed.');
+        }
+        let claimed: boolean;
+        try {
+          claimed = await claimLocalOwnership(res.user.id, owner?.id, unknownOwner);
+        } catch (error) {
+          await api('/api/auth/logout', {});
+          setDatabaseError({ error });
+          return;
+        }
+        if (!claimed) {
+          await api('/api/auth/logout', {});
+          throw new Error(
+            'This device has local notes for a different account. Sign in to that account first.',
+          );
+        }
+        session.set(res.user);
+        onAuthed();
+      });
     } catch (err) {
       setError(
         err instanceof TypeError
@@ -62,6 +80,8 @@ export function Auth({ onAuthed }: { onAuthed: () => void }) {
       setBusy(false);
     }
   }
+
+  if (databaseError) return <DatabaseError error={databaseError.error} />;
 
   return (
     <div className="min-h-full grid place-items-center p-6 bg-sidebar">

@@ -30,7 +30,7 @@ Data (the SQLite DB and the auth signing key) is stored in the `notes-data` volu
 
 ### Using it on your other devices
 
-Service workers (offline support and installing as an app) **require HTTPS** on any host other than `localhost`. Put the server behind a TLS reverse proxy, for example [Caddy](https://caddyserver.com):
+Authentication, sync, and service workers **require HTTPS** on any host other than loopback `localhost` (or `127.0.0.1`). A browser supporting Web Locks is also required. The server listens on HTTP by default, so put it behind a TLS reverse proxy for remote access, for example [Caddy](https://caddyserver.com):
 
 ```
 notes.example.com {
@@ -82,6 +82,9 @@ This app is available to install in the Unraid [Community Applications](https://
 
 2. On the **Docker** tab, click **Add Container** and pick **sheafly** under **User templates** in the **Template** dropdown.
 3. Check the port and data path (default `/mnt/user/appdata/sheafly`), then click **Apply**.
+
+The template's default HTTP Web UI link cannot authenticate remotely. Configure an HTTPS reverse
+proxy or Tailscale Serve and open its HTTPS URL instead; enable **Trust proxy** for that setup.
 
 The template uses the `latest` tag, so Unraid's **Check for updates** on the Docker tab flags each new stable release (pre-releases are never tagged `latest`). This needs the GHCR package to be public: GitHub creates it as private, so change it under **Packages → sheafly → Package settings → Change visibility**. Otherwise Unraid shows the update status as "not available". To stay on one major version, set the repository to `ghcr.io/alexswensen/sheafly:1` instead. To install updates automatically, add the **Auto Update Applications** plugin from Community Applications and enable it for the container.
 

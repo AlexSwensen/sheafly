@@ -10,6 +10,7 @@ export function registerEventRoutes(app: FastifyInstance, ctx: AppContext) {
     const q = req.query as { clientId?: string };
     const userId = await ctx.requireUser(req, reply);
     if (!userId) return;
+    if (reply.raw.destroyed) return;
 
     // Take over the raw response: Fastify must not end it.
     reply.hijack();
@@ -24,7 +25,7 @@ export function registerEventRoutes(app: FastifyInstance, ctx: AppContext) {
     const remove = ctx.sse.add(userId, { res, clientId: String(q.clientId ?? '') });
     // Keeps proxies from closing an idle connection.
     const ping = setInterval(() => res.write(`: ping\n\n`), 25000);
-    req.raw.on('close', () => {
+    res.on('close', () => {
       clearInterval(ping);
       remove();
     });
