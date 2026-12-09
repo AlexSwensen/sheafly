@@ -28,6 +28,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext) {
   }
 
   app.get('/api/me', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
     const current = await ctx.auth.getSession(toAuthRequest(req));
     if (!current) return reply.code(401).send({ error: 'Unauthorized' });
     return current.user;

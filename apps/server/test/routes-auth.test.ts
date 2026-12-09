@@ -144,6 +144,16 @@ describe('POST /api/auth/login', () => {
 });
 
 describe('GET /api/me', () => {
+  it('prevents caching authenticated and unauthorized responses', async () => {
+    const app = makeApp();
+    const cookie = await signup(app);
+    for (const headers of [{ cookie }, {}]) {
+      const res = await app.inject({ url: '/api/me', headers });
+      assert.equal(res.statusCode, 'cookie' in headers ? 200 : 401);
+      assert.equal(res.headers['cache-control'], 'no-store');
+    }
+  });
+
   it('requires a bearer token', async () => {
     const app = makeApp();
     for (const authorization of [undefined, 'Token abc', 'Bearer ', 'Bearer forged.token']) {

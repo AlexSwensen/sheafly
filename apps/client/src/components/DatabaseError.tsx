@@ -23,7 +23,13 @@ export function DatabaseError({ error, identity }: { error: unknown; identity?: 
           throw new Error(
             'The session changed in another tab. Reload before resetting local data.',
           );
+        const user = session.user;
         await resetLocalData();
+        if (identity) {
+          if (!user || !isCurrentSession(identity))
+            throw new Error('The session changed in another tab. Reload before continuing.');
+          session.set(user);
+        }
       });
       window.location.reload();
     } catch (error) {

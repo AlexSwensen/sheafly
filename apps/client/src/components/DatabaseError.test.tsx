@@ -2,11 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import Dexie from 'dexie';
 import { DatabaseError } from './DatabaseError';
-import { db } from '../lib/db';
+import { db, getMeta, setMeta } from '../lib/db';
 import { session, withAuthLock } from '../lib/api';
-import { makeNote } from '../test/factories';
+import { syncEngine } from '../lib/sync';
+import { jsonResponse, makeNote } from '../test/factories';
 
 afterEach(async () => {
+  syncEngine.stop();
   vi.restoreAllMocks();
   if (!db.isOpen()) await db.open();
 });
@@ -91,5 +93,44 @@ describe('DatabaseError', () => {
     await waitFor(() => expect(del).toHaveBeenCalledOnce());
     await db.open();
     expect(await db.notes.count()).toBe(0);
+  });
+
+  it('invalidates an in-flight sync and downloads notes after signed-in recovery', async () => {
+    session.set({ id: 'u1', email: 'a@example.com' });
+    const identity = session.identity!;
+    await setMeta('seq', 25);
+    let release!: (response: Response) => void;
+    const remote = makeNote({ id: 'remote' });
+    const { dirty: _dirty, ...wire } = remote;
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => (release = resolve)))
+      .mockResolvedValue(jsonResponse({ seq: 30, more: false, changes: [wire] }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('confirm', () => true);
+    vi.stubGlobal(
+      'EventSource',
+      class {
+        addEventListener() {}
+        close() {}
+      },
+    );
+    const sync = vi.spyOn(syncEngine, 'sync');
+    syncEngine.start(identity);
+    const running = sync.mock.results[0].value as Promise<void>;
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+
+    render(<DatabaseError error="boom" identity={identity} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Reset local data' }));
+    await waitFor(() => expect(session.generation).not.toBe(identity.generation));
+    await db.open();
+    release(jsonResponse({ seq: 25, more: false, changes: [] }));
+    await running;
+    expect(await getMeta('seq')).toBeUndefined();
+
+    syncEngine.start(session.identity);
+    await waitFor(async () => expect(await db.notes.get('remote')).toMatchObject({ dirty: 0 }));
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body).since).toBe(0);
+    expect(await getMeta('seq')).toBe(30);
   });
 });

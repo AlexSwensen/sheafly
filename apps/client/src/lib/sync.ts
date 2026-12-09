@@ -33,6 +33,7 @@ class SyncEngine {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private events: EventSource | null = null;
   private identity: SessionIdentity | null = null;
+  private lifecycle = 0;
   private interval: ReturnType<typeof setInterval> | undefined;
   onUnauthorized: () => void = () => {};
   readonly clientId = getClientId();
@@ -50,14 +51,18 @@ class SyncEngine {
 
   /** Debounced sync, used after local edits. */
   schedule(delay = 800) {
+    if (!this.identity) return;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.sync(), delay);
   }
 
   async sync(): Promise<void> {
-    const identity = this.identity ?? session.identity;
+    const identity = this.identity;
     if (!identity) return;
-    const { userId: ownerId, generation } = identity;
+    const lifecycle = this.lifecycle;
+    const isActive = () =>
+      this.lifecycle === lifecycle && this.identity === identity && isCurrentSession(identity);
+    const { userId: ownerId } = identity;
     if (!isCurrentSession(identity))
       return this.setStatus('error', 'The current session belongs to a different account');
     if (this.running) {
@@ -69,15 +74,15 @@ class SyncEngine {
     this.setStatus('syncing');
     try {
       let more = true;
-      while (more) more = await this.syncOnce(ownerId, generation);
-      if (session.generation !== generation) return;
+      while (more && isActive()) more = await this.syncOnce(ownerId, isActive);
+      if (!isActive()) return;
       this.lastSyncedAt = Date.now();
       this.setStatus('idle');
     } catch (e) {
-      if (session.generation !== generation) return;
+      if (!isActive()) return;
       if (e instanceof ApiError && e.status === 401) {
         await withAuthLock(async () => {
-          if (session.generation !== generation) return;
+          if (!isActive()) return;
           this.setStatus('error', 'Session expired');
           this.onUnauthorized();
         });
@@ -95,7 +100,7 @@ class SyncEngine {
     }
   }
 
-  private async syncOnce(ownerId: string, generation: string): Promise<boolean> {
+  private async syncOnce(ownerId: string, isActive: () => boolean): Promise<boolean> {
     const since = (await getMeta<number>('seq')) ?? 0;
     const dirty = await db.notes.where('dirty').equals(1).limit(BATCH).toArray();
     const req: SyncRequest<Note['content']> = {
@@ -103,15 +108,12 @@ class SyncEngine {
       clientId: this.clientId,
       changes: dirty.map(stripLocal),
     };
-    if (session.generation !== generation || session.user?.id !== ownerId)
-      throw new Error('The current session belongs to a different account');
+    if (!isActive()) throw new Error('The current session belongs to a different account');
     const res = await api<SyncResponse<Note['content']>>('/api/sync', req, ownerId);
-    if (session.generation !== generation || session.user?.id !== ownerId)
-      throw new Error('The current session belongs to a different account');
+    if (!isActive()) throw new Error('The current session belongs to a different account');
     await withAuthLock(async () => {
       await db.transaction('rw', db.notes, db.meta, async () => {
-        if (session.generation !== generation || session.user?.id !== ownerId)
-          throw new Error('The current session belongs to a different account');
+        if (!isActive()) throw new Error('The current session belongs to a different account');
         for (const sent of dirty) {
           const cur = await db.notes.get(sent.id);
           // Only clear the flag if it wasn't edited again while the request was in flight.
@@ -123,6 +125,7 @@ class SyncEngine {
           await db.notes.put({ ...remote, dirty: 0 });
         }
         await setMeta('seq', res.seq);
+        if (!isActive()) throw new Error('The current session belongs to a different account');
       });
     });
     return res.more || dirty.length === BATCH;
@@ -144,6 +147,8 @@ class SyncEngine {
   }
 
   stop() {
+    this.lifecycle++;
+    this.queued = false;
     this.events?.close();
     this.events = null;
     this.identity = null;

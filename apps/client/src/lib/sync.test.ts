@@ -24,6 +24,16 @@ const empty = (seq = 0) => jsonResponse({ seq, more: false, changes: [] });
 beforeEach(() => {
   session.set({ id: 'u1', email: 'a@example.com' });
   syncEngine.onUnauthorized = () => {};
+  vi.stubGlobal(
+    'EventSource',
+    class {
+      addEventListener() {}
+      close() {}
+    },
+  );
+  const sync = vi.spyOn(syncEngine, 'sync').mockResolvedValue();
+  syncEngine.start();
+  sync.mockRestore();
 });
 
 afterEach(() => {
@@ -221,6 +231,44 @@ describe('syncEngine.sync', () => {
 
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(next).toHaveBeenCalledWith(50);
+  });
+
+  it('discards queued work after stop instead of adopting a new session', async () => {
+    let release!: (response: Response) => void;
+    const { fetchMock } = mockServer(() => new Promise((resolve) => (release = resolve)));
+    const schedule = vi.spyOn(syncEngine, 'schedule');
+    const running = syncEngine.sync();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    await syncEngine.sync();
+    syncEngine.stop();
+    session.set({ id: 'other', email: 'other@example.com' });
+    release(empty(42));
+    await running;
+    await syncEngine.sync();
+    expect(schedule).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(await getMeta('seq')).toBeUndefined();
+  });
+
+  it.each([200, 401])('restarts after an old in-flight sync returns %s', async (status) => {
+    const identity = session.identity!;
+    let release!: (response: Response) => void;
+    const { fetchMock, requests } = mockServer((_req) =>
+      fetchMock.mock.calls.length === 1 ? new Promise((resolve) => (release = resolve)) : empty(7),
+    );
+    const onUnauthorized = vi.fn();
+    syncEngine.onUnauthorized = onUnauthorized;
+    const running = syncEngine.sync();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    await syncEngine.sync();
+    syncEngine.stop();
+    syncEngine.start(identity);
+    release(status === 200 ? empty(42) : jsonResponse({ error: 'Unauthorized' }, 401));
+    await running;
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await vi.waitFor(async () => expect(await getMeta('seq')).toBe(7));
+    expect(requests[1].since).toBe(0);
+    expect(onUnauthorized).not.toHaveBeenCalled();
   });
 });
 
