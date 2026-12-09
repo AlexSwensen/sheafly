@@ -1,3 +1,17 @@
+## [3.0.0](https://github.com/AlexSwensen/sheafly/compare/v2.0.0...v3.0.0) (2026-12-09)
+
+### ⚠ BREAKING CHANGES
+
+* HTTPS replaces HTTP by default; reverse proxies must set HTTPS_ENABLED=false.
+
+### Features
+
+* serve HTTPS by default ([1098577](https://github.com/AlexSwensen/sheafly/commit/1098577395e68024c07163a34c023a9b1c223c71))
+
+### Bug Fixes
+
+* harden local HTTPS lifecycle ([1b399ca](https://github.com/AlexSwensen/sheafly/commit/1b399cafb7e5207135aa8c2a5f2b1975c1d326e6))
+
 ## [2.0.0](https://github.com/AlexSwensen/sheafly/compare/v1.4.3...v2.0.0) (2026-12-09)
 
 ### ⚠ BREAKING CHANGES
