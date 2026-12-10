@@ -41,6 +41,12 @@ export const session = {
     localStorage.setItem(USER_KEY, JSON.stringify(user));
     localStorage.setItem(SESSION_KEY, uuid());
   },
+  updateProfile(user: User, identity: SessionIdentity) {
+    if (!isCurrentSession(identity) || user.id !== identity.userId)
+      throw new Error('This workspace session has changed. Reload before updating settings.');
+    localStorage.setItem(USER_KEY, JSON.stringify(user));
+    window.dispatchEvent(new Event('notes:profile'));
+  },
   invalidate() {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(SESSION_KEY);
@@ -70,7 +76,11 @@ export async function api<T>(
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const ownerId = expectedUserId ?? session.user?.id;
-  if (path === '/api/sync' && ownerId) headers['X-Sheafly-User'] = ownerId;
+  if (
+    ownerId &&
+    (path === '/api/sync' || path === '/api/auth/profile' || path === '/api/auth/change-password')
+  )
+    headers['X-Sheafly-User'] = ownerId;
   const res = await fetch(path, {
     method: body === undefined ? 'GET' : 'POST',
     headers,

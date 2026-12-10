@@ -4,6 +4,8 @@ import type { Note } from './note.ts';
 export interface User {
   id: string;
   email: string;
+  /** Older offline profile caches may not have a name yet. */
+  name?: string;
 }
 
 /** Any non-2xx response body. */
@@ -24,6 +26,21 @@ export interface AuthRequest {
 
 export interface AuthResponse {
   user: User;
+}
+
+/** `POST /api/auth/profile` */
+export interface UpdateProfileRequest {
+  name: string;
+}
+
+/** `POST /api/auth/change-password` */
+export interface ChangePasswordRequest {
+  currentPassword: string;
+  newPassword: string;
+}
+
+export interface ChangePasswordResponse {
+  success: true;
 }
 
 /** `POST /api/sync`: push local changes and pull everything newer than `since`. */

@@ -15,6 +15,13 @@ interface LegacyUser {
 
 const retiredHash = 'retired';
 const emailPattern = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/;
+const authPaths: Record<string, string> = {
+  '/api/auth/signup': '/api/auth/sign-up/email',
+  '/api/auth/login': '/api/auth/sign-in/email',
+  '/api/auth/logout': '/api/auth/sign-out',
+  '/api/auth/profile': '/api/auth/update-user',
+  '/api/auth/change-password': '/api/auth/change-password',
+};
 
 function migrateUsers(db: Db, allowSignup: boolean) {
   db.raw.exec('BEGIN IMMEDIATE');
@@ -98,17 +105,25 @@ export function createAuthProvider(options: {
       if (!existing) throw new Error('Authenticated user has no corresponding notes owner');
       return {
         id: current.session.id,
-        user: { id: existing.id, email: existing.email },
+        user: { id: existing.id, email: existing.email, name: current.user.name },
         expiresAt: current.session.expiresAt.getTime(),
       };
     },
     async handle(request, ip) {
       const path = new URL(request.url).pathname;
-      if (
-        request.method !== 'POST' ||
-        !['/api/auth/signup', '/api/auth/login', '/api/auth/logout'].includes(path)
-      )
+      if (request.method !== 'POST' || !Object.hasOwn(authPaths, path))
         return Response.json({ error: 'Not found' }, { status: 404 });
+
+      const settings = path === '/api/auth/profile' || path === '/api/auth/change-password';
+      if (settings) {
+        const current = await provider.getSession(request);
+        if (!current) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+        if (request.headers.get('x-sheafly-user') !== current.user.id)
+          return Response.json(
+            { error: 'This workspace session has changed. Reload before updating settings.' },
+            { status: 409 },
+          );
+      }
 
       const headers = new Headers(request.headers);
       headers.set('x-sheafly-client-ip', ip);
@@ -135,7 +150,7 @@ export function createAuthProvider(options: {
               { status: 409 },
             );
           payload = { email, password, name: email };
-        } else {
+        } else if (path === '/api/auth/login') {
           if (typeof email !== 'string' || typeof password !== 'string')
             return Response.json({ error: 'Email and password required' }, { status: 400 });
           existing = userByEmail(email.trim());
@@ -146,34 +161,60 @@ export function createAuthProvider(options: {
             } while (db.raw.prepare('SELECT 1 FROM user WHERE email = ?').get(authEmail));
           }
           payload = { email: authEmail, password };
+        } else if (path === '/api/auth/profile') {
+          const name = typeof payload.name === 'string' ? payload.name.trim() : '';
+          if (!name || name.length > 100)
+            return Response.json(
+              { error: 'Display name must be between 1 and 100 characters' },
+              { status: 400 },
+            );
+          payload = { name };
+        } else {
+          const { currentPassword, newPassword } = payload;
+          if (
+            typeof currentPassword !== 'string' ||
+            !currentPassword.length ||
+            currentPassword.length > 256
+          )
+            return Response.json({ error: 'Enter your current password' }, { status: 400 });
+          if (typeof newPassword !== 'string' || newPassword.length < 8 || newPassword.length > 256)
+            return Response.json(
+              { error: 'New password must be between 8 and 256 characters' },
+              { status: 400 },
+            );
+          payload = { currentPassword, newPassword, revokeOtherSessions: false };
         }
       }
 
       const url = new URL(request.url);
-      url.pathname =
-        path === '/api/auth/signup'
-          ? '/api/auth/sign-up/email'
-          : path === '/api/auth/login'
-            ? '/api/auth/sign-in/email'
-            : '/api/auth/sign-out';
+      url.pathname = authPaths[path]!;
       const response = await forRequest(request).handler(
         new Request(url, { method: 'POST', headers, body: JSON.stringify(payload) }),
       );
       if (!response.ok) {
-        const data = (await response.json()) as { message?: string };
+        const data = (await response.json()) as { message?: string; code?: string };
         return Response.json(
           {
             error:
               path === '/api/auth/login' && response.status === 401
                 ? 'Invalid email or password'
-                : (data.message ?? 'Authentication failed'),
+                : path === '/api/auth/change-password' && data.code === 'INVALID_PASSWORD'
+                  ? 'Current password is incorrect'
+                  : (data.message ?? 'Authentication failed'),
           },
           { status: response.status, headers: response.headers },
         );
       }
       if (path === '/api/auth/logout') return response;
+      if (path === '/api/auth/change-password')
+        return Response.json({ success: true }, { headers: response.headers });
+      if (path === '/api/auth/profile') {
+        const current = await provider.getSession(request);
+        if (!current) throw new Error('Session disappeared after updating profile');
+        return Response.json({ user: current.user }, { headers: response.headers });
+      }
 
-      const result = (await response.json()) as { user: { id: string } };
+      const result = (await response.json()) as { user: { id: string; name: string } };
       const user = db.userById(result.user.id);
       if (!user) throw new Error('Authenticated user has no corresponding notes owner');
       if (existing?.password_hash?.startsWith('scrypt$')) {
@@ -197,7 +238,7 @@ export function createAuthProvider(options: {
         }
       }
       return Response.json(
-        { user: { id: user.id, email: user.email } },
+        { user: { id: user.id, email: user.email, name: result.user.name } },
         { headers: response.headers },
       );
     },

@@ -7,7 +7,13 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext) {
     allowSignup: await ctx.auth.signupOpen(),
   }));
 
-  for (const path of ['/api/auth/signup', '/api/auth/login', '/api/auth/logout']) {
+  for (const path of [
+    '/api/auth/signup',
+    '/api/auth/login',
+    '/api/auth/logout',
+    '/api/auth/profile',
+    '/api/auth/change-password',
+  ]) {
     app.post(
       path,
       { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },

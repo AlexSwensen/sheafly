@@ -56,6 +56,42 @@ beforeEach(() => {
 });
 
 describe('Sidebar', () => {
+  it('opens settings only through the profile dropdown', async () => {
+    const onNavigate = vi.fn();
+    await renderSidebar([], {
+      user: { id: 'u1', email: 'ada@example.com', name: 'Ada' },
+      onNavigate,
+    });
+    expect(screen.queryByRole('menuitem', { name: /Settings/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull();
+    const trigger = screen.getByRole('button', { name: 'Account menu for Ada' });
+    await userEvent.click(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    const settings = screen.getByRole('menuitem', { name: /Settings/ });
+    expect(document.activeElement).toBe(settings);
+    await userEvent.click(settings);
+    expect(onNavigate).toHaveBeenCalledWith('#/settings');
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('supports keyboard opening, Escape, Tab and outside dismissal of the profile menu', async () => {
+    await renderSidebar([]);
+    const user = userEvent.setup();
+    const trigger = screen.getByRole('button', { name: /Account menu/ });
+    trigger.focus();
+    await user.keyboard('{ArrowDown}');
+    expect(screen.getByRole('menu')).toBeTruthy();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    await user.keyboard('{Enter}');
+    await user.tab();
+    expect(screen.queryByRole('menu')).toBeNull();
+    await user.click(trigger);
+    await user.click(screen.getByRole('button', { name: /Home/ }));
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
   it('shows the account and top-level pages', async () => {
     await renderSidebar([makeNote({ title: 'Alpha' }), makeNote({ title: 'Beta' })]);
 

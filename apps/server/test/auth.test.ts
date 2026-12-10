@@ -72,7 +72,11 @@ describe('legacy authentication migration', () => {
       payload: { email: ' ADA@EXAMPLE.C ', password: 'password123' },
     });
     assert.equal(login.statusCode, 200, login.body);
-    assert.deepEqual(login.json().user, { id: 'legacy-id', email: 'Ada@Example.c' });
+    assert.deepEqual(login.json().user, {
+      id: 'legacy-id',
+      email: 'Ada@Example.c',
+      name: 'Ada@Example.c',
+    });
     const nativeHash = db.raw
       .prepare("SELECT password FROM account WHERE user_id = 'legacy-id'")
       .get()!.password;
@@ -86,6 +90,15 @@ describe('legacy authentication migration', () => {
       result.json().changes.map((n: { id: string }) => n.id),
       ['n1', 'n2'],
     );
+    const headers = { cookie, 'x-sheafly-user': 'legacy-id', origin: 'http://localhost' };
+    const profile = await app.inject({
+      method: 'POST',
+      url: '/api/auth/profile',
+      headers,
+      payload: { name: 'Ada' },
+    });
+    assert.equal(profile.statusCode, 200, profile.body);
+    assert.deepEqual(profile.json().user, { id: 'legacy-id', email: 'Ada@Example.c', name: 'Ada' });
     const restarted = makeApp({ db, allowSignup: false });
     t.after(() => restarted.close());
     assert.equal(
@@ -98,6 +111,7 @@ describe('legacy authentication migration', () => {
       payload: { email: 'ada@example.c', password: 'password123' },
     });
     assert.equal(second.statusCode, 200, second.body);
+    assert.deepEqual(second.json().user, profile.json().user);
   });
 
   it('creates native credentials and an owner row for new users', async () => {
