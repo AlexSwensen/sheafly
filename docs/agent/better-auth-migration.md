@@ -83,6 +83,29 @@ The provider exposes a session ID and expiry alongside the public user. Event st
 that session, close on logout or expiry, and revalidate before notifications and heartbeats so
 revocation by another server is observed.
 
+## Account settings
+
+The profile at the top of the sidebar opens an account dropdown. Settings is available only there
+and opens the dedicated `#/settings` page, initially containing Profile and Security sections.
+Keep this page extensible without adding placeholder controls for future account or organization features.
+
+`POST /api/auth/profile` accepts only a display name (trimmed, 1–100 characters) and uses Better Auth's
+existing `user.name`; no schema migration is required. Public users include `name`, while cached users
+from older clients may omit it and fall back to their public email. Email remains read-only.
+`POST /api/auth/change-password` requires the current password and an 8–256 character new password.
+The adapter delegates verification and hashing to Better Auth, keeps existing sessions signed in,
+and returns only `{ success: true }`, never provider tokens or internal email aliases.
+Both routes use the existing origin, transport and rate-limit protections. They require a session
+and an `X-Sheafly-User` header matching that session's owner; unrecognized input fields are not forwarded.
+
+The client serializes account changes under `notes.auth` and checks the pinned workspace identity.
+Updating a cached profile must not call `session.set`: it preserves `notes.session`, IndexedDB ownership,
+notes and the sync cursor. Profile updates notify the current tab and other tabs without invalidating
+their workspaces. The client refreshes `/api/me` on workspace open, window focus and reconnection so
+other devices eventually see name changes. Failed refreshes have an explicit retry; offline notes
+remain usable. Account mutations are never queued offline, and network failures are reported as
+unconfirmed outcomes because the server may already have saved the change.
+
 ## Future cleanup
 
 - Repoint the notes foreign key to `user` and remove `users` in a separately planned migration.

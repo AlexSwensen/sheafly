@@ -14,6 +14,9 @@ A Notion-style notes app with **cloud sync across your devices** and **instant f
 - **Cloud sync**: changes sync automatically and appear live on your other open devices (Server-Sent Events)
 - **Offline-first**: notes live in IndexedDB, so you can edit offline and changes sync when you reconnect. It can be installed as an app (PWA) on desktop, iOS and Android.
 - **Trash**: restore pages, or delete them permanently
+- **Account settings**: click your profile at the top of the sidebar, then **Settings**, to change
+  your display name or password. Account changes require a connection; password changes keep
+  existing sessions signed in and leave local notes untouched.
 - Light and dark mode, responsive mobile layout
 
 Contributions are welcome: bug reports, ideas and pull requests all help. See [Contributing](#contributing).

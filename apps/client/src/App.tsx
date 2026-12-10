@@ -1,7 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, type LocalNote } from './lib/db';
-import { api, isCurrentSession, session, withAuthLock, type SessionIdentity } from './lib/api';
+import {
+  api,
+  ApiError,
+  isCurrentSession,
+  session,
+  withAuthLock,
+  type SessionIdentity,
+  type User,
+} from './lib/api';
 import { pinWorkspace } from './lib/notes';
 import { syncEngine } from './lib/sync';
 import { searchIndex } from './lib/search';
@@ -15,6 +23,7 @@ import { SearchPalette } from './components/SearchPalette';
 import { Trash } from './components/Trash';
 import { Home } from './components/Home';
 import { DatabaseError } from './components/DatabaseError';
+import { Settings } from './components/Settings';
 
 const NO_NOTES: LocalNote[] = [];
 
@@ -69,6 +78,10 @@ function Workspace({
   const [theme, toggleTheme] = useTheme();
   const [searchOpen, setSearchOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 768);
+  const [user, setUser] = useState(() => session.user);
+  const [profileError, setProfileError] = useState('');
+  const [profileRefresh, setProfileRefresh] = useState(0);
+  const lastNotesRoute = useRef('#/');
   const [expanded, setExpandedState] = useState<Set<string>>(
     () => new Set(JSON.parse(localStorage.getItem('notes.expanded') ?? '[]') as string[]),
   );
@@ -84,6 +97,58 @@ function Workspace({
   const { byId, tree, favorites, dirtyCount } = useNoteTree(notes);
 
   useEffect(() => searchIndex.update(notes), [notes]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let refreshing = false;
+    const changed = (event: Event) => {
+      if (event instanceof StorageEvent && event.key !== null && event.key !== 'notes.user') return;
+      if (isCurrentSession(identity)) {
+        setUser(session.user);
+        setProfileError('');
+      }
+    };
+    const refresh = async () => {
+      if (refreshing || cancelled || !isCurrentSession(identity)) return;
+      refreshing = true;
+      try {
+        // Fetching under the auth lock orders this read after any in-flight profile save.
+        await withAuthLock(async () => {
+          if (cancelled || !isCurrentSession(identity)) return;
+          const current = await api<User>(
+            '/api/me',
+            undefined,
+            undefined,
+            AbortSignal.timeout(10_000),
+          );
+          if (cancelled || !isCurrentSession(identity)) return;
+          session.updateProfile(current, identity);
+          setProfileError('');
+        });
+      } catch (error) {
+        if (!cancelled)
+          setProfileError(
+            error instanceof ApiError && error.status === 401
+              ? 'Your session has expired. Log out and sign in again to update account settings.'
+              : 'Account details could not be refreshed. Check your connection and retry.',
+          );
+      } finally {
+        refreshing = false;
+      }
+    };
+    window.addEventListener('storage', changed);
+    window.addEventListener('notes:profile', changed);
+    window.addEventListener('focus', refresh);
+    window.addEventListener('online', refresh);
+    void refresh();
+    return () => {
+      cancelled = true;
+      window.removeEventListener('storage', changed);
+      window.removeEventListener('notes:profile', changed);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('online', refresh);
+    };
+  }, [identity, profileRefresh]);
 
   useEffect(() => {
     syncEngine.onUnauthorized = () => {
@@ -111,8 +176,18 @@ function Workspace({
 
   const pageMatch = hash.match(/^#\/p\/([\w-]+)/);
   const currentId = pageMatch?.[1] ?? null;
-  const route = pageMatch ? 'page' : hash === '#/trash' ? 'trash' : 'home';
+  const route = pageMatch
+    ? 'page'
+    : hash === '#/trash'
+      ? 'trash'
+      : hash === '#/settings'
+        ? 'settings'
+        : 'home';
   const current = currentId ? byId.get(currentId) : undefined;
+
+  useEffect(() => {
+    if (route !== 'settings') lastNotesRoute.current = hash || '#/';
+  }, [hash, route]);
 
   // Reveal the current page in the sidebar tree.
   useEffect(() => {
@@ -136,7 +211,9 @@ function Workspace({
   };
 
   let main;
-  if (route === 'trash') main = <Trash notes={notes} byId={byId} onNavigate={go} />;
+  if (route === 'settings' && user)
+    main = <Settings identity={identity} user={user} onBack={() => go(lastNotesRoute.current)} />;
+  else if (route === 'trash') main = <Trash notes={notes} byId={byId} onNavigate={go} />;
   else if (route === 'page' && current && !current.purged)
     main = (
       <PageView
@@ -171,7 +248,7 @@ function Workspace({
           favorites={favorites}
           currentId={currentId}
           route={route}
-          user={session.user}
+          user={user}
           dirtyCount={dirtyCount}
           theme={theme}
           onToggleTheme={toggleTheme}
@@ -192,6 +269,18 @@ function Workspace({
           >
             ☰
           </button>
+        )}
+        {profileError && (
+          <div role="alert" className="px-12 py-2 text-sm text-danger border-b border-line">
+            {profileError}
+            <button
+              type="button"
+              className="link-btn ml-2"
+              onClick={() => setProfileRefresh((value) => value + 1)}
+            >
+              Retry
+            </button>
+          </div>
         )}
         {main}
       </main>

@@ -31,7 +31,13 @@ beforeEach(() => {
   );
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => jsonResponse({ seq: 0, more: false, changes: [], allowSignup: true })),
+    vi.fn(async (path: string) =>
+      jsonResponse(
+        path === '/api/me'
+          ? { id: 'u1', email: 'ada@example.com', name: 'ada@example.com' }
+          : { seq: 0, more: false, changes: [], allowSignup: true },
+      ),
+    ),
   );
   vi.spyOn(syncEngine, 'schedule').mockImplementation(() => {});
   vi.spyOn(syncEngine, 'start').mockImplementation(() => {});
@@ -72,6 +78,75 @@ describe('App', () => {
 
     setHash('#/p/nope');
     expect(await screen.findByText('Page not found.')).toBeTruthy();
+  });
+
+  it('opens settings from the profile menu, updates the sidebar and returns to the previous note', async () => {
+    signIn();
+    await db.notes.add(makeNote({ id: 'page', title: 'Return here' }));
+    window.location.hash = '#/p/page';
+    const profile = { id: 'u1', email: 'ada@example.com', name: 'Ada' };
+    vi.mocked(fetch).mockImplementation(async (path) =>
+      jsonResponse(
+        path === '/api/auth/profile' ? { user: { ...profile, name: 'Updated Ada' } } : profile,
+      ),
+    );
+    render(<App />);
+    await screen.findByDisplayValue('Return here');
+    fireEvent.click(await screen.findByRole('button', { name: 'Account menu for Ada' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Settings/ }));
+    expect(await screen.findByRole('heading', { name: 'Settings' })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'Updated Ada' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save name' }));
+    expect(
+      await screen.findByRole('button', { name: 'Account menu for Updated Ada' }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to notes' }));
+    expect(await screen.findByDisplayValue('Return here')).toBeTruthy();
+  });
+
+  it('refreshes profiles on reconnect and responds to profile changes in another tab without ending the session', async () => {
+    signIn();
+    const identity = session.identity;
+    render(<App />);
+    await screen.findByRole('button', { name: 'Account menu for ada@example.com' });
+    await waitFor(() => expect(session.user?.name).toBe('ada@example.com'));
+    vi.mocked(fetch).mockResolvedValue(jsonResponse({ ...session.user, name: 'Remote Ada' }));
+    fireEvent(window, new Event('online'));
+    expect(await screen.findByRole('button', { name: 'Account menu for Remote Ada' })).toBeTruthy();
+    localStorage.setItem('notes.user', JSON.stringify({ ...session.user, name: 'Other tab' }));
+    fireEvent(window, new StorageEvent('storage', { key: 'notes.user' }));
+    expect(await screen.findByRole('button', { name: 'Account menu for Other tab' })).toBeTruthy();
+    expect(session.identity).toEqual(identity);
+  });
+
+  it('orders a pending profile refresh before a same-value display name save', async () => {
+    signIn();
+    window.location.hash = '#/settings';
+    let finishRefresh!: (response: Response) => void;
+    vi.mocked(fetch).mockImplementation((path) =>
+      path === '/api/me'
+        ? new Promise((resolve) => {
+            finishRefresh = resolve;
+          })
+        : Promise.resolve(jsonResponse({ user: { ...session.user, name: 'Ada' } })),
+    );
+    render(<App />);
+    fireEvent.change(await screen.findByLabelText('Display name'), { target: { value: 'Ada' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save name' }));
+    await act(async () => {
+      finishRefresh(jsonResponse({ id: 'u1', email: 'ada@example.com', name: 'Remote Bob' }));
+    });
+    expect(await screen.findByRole('button', { name: 'Account menu for Ada' })).toBeTruthy();
+    expect(session.user?.name).toBe('Ada');
+  });
+
+  it('keeps the refresh error visible when unrelated storage keys change', async () => {
+    signIn();
+    vi.mocked(fetch).mockRejectedValue(new TypeError('offline'));
+    render(<App />);
+    expect(await screen.findByText(/could not be refreshed/)).toBeTruthy();
+    fireEvent(window, new StorageEvent('storage', { key: 'notes.expanded' }));
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
   });
 
   it('expands the sidebar to reveal the current page', async () => {
@@ -128,7 +203,11 @@ describe('App', () => {
     await db.notes.add(makeNote({ id: 'page', title: 'Before', dirty: 0 }));
     window.location.hash = '#/p/page';
     let finishLogout!: (response: Response) => void;
-    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => (finishLogout = resolve)));
+    const fetchMock = vi.fn((path: string) =>
+      path === '/api/me'
+        ? Promise.resolve(jsonResponse({ id: 'u1', email: 'ada@example.com' }))
+        : new Promise<Response>((resolve) => (finishLogout = resolve)),
+    );
     vi.stubGlobal('fetch', fetchMock);
     render(<App />);
     const title = await screen.findByDisplayValue('Before');
@@ -190,18 +269,21 @@ describe('App', () => {
     signIn();
     const controller = new AbortController();
     const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
-    const fetchMock = vi.fn(
-      (_path: string, init?: RequestInit) =>
-        new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => reject(new Error('Request timed out')));
-        }),
+    const fetchMock = vi.fn((path: string, init?: RequestInit) =>
+      path === '/api/me'
+        ? Promise.resolve(jsonResponse({ id: 'u1', email: 'ada@example.com' }))
+        : new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new Error('Request timed out')));
+          }),
     );
     vi.stubGlobal('fetch', fetchMock);
     const confirm = vi.fn(() => true);
     vi.stubGlobal('confirm', confirm);
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: /Log out/ }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith('/api/auth/logout', expect.anything()),
+    );
     expect(timeout).toHaveBeenCalledWith(10_000);
     controller.abort();
     expect(await screen.findByRole('heading', { name: 'Welcome back' })).toBeTruthy();

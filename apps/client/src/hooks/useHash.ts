@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-/** The app uses hash routes: `#/p/<id>` (a page), `#/trash`, or anything else (home). */
+/** Hash routes: `#/p/<id>` (a page), `#/trash`, `#/settings`, or anything else (home). */
 export function useHash() {
   const [hash, setHash] = useState(window.location.hash);
   useEffect(() => {

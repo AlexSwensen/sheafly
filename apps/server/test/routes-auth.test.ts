@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeApp, signup } from './helpers.ts';
+import { makeApp, note, signup, sync } from './helpers.ts';
+
+const settingsPaths = ['/api/auth/profile', '/api/auth/change-password'];
 
 const post = (app: ReturnType<typeof makeApp>, url: string, payload: unknown) =>
   app.inject({ method: 'POST', url, payload: payload as object });
@@ -173,6 +175,140 @@ describe('GET /api/me', () => {
       headers: { cookie: token },
     });
     assert.equal(res.statusCode, 401);
+  });
+});
+
+describe('account settings', () => {
+  it('updates only the current account display name and returns the public profile', async () => {
+    const app = makeApp();
+    const cookie = await signup(app);
+    const otherCookie = await signup(app, 'other@example.com');
+    const me = (await app.inject({ url: '/api/me', headers: { cookie } })).json();
+    const headers = { cookie, 'x-sheafly-user': me.id, origin: 'http://localhost' };
+    const saved = await app.inject({
+      method: 'POST',
+      url: '/api/auth/profile',
+      headers,
+      payload: {
+        name: '  Ada Lovelace  ',
+        email: 'changed@example.com',
+        id: 'someone-else',
+        image: 'ignored',
+      },
+    });
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.deepEqual(saved.json(), { user: { ...me, name: 'Ada Lovelace' } });
+    assert.deepEqual((await app.inject({ url: '/api/me', headers })).json(), saved.json().user);
+    assert.equal(
+      (await app.inject({ url: '/api/me', headers: { cookie: otherCookie } })).json().name,
+      'other@example.com',
+    );
+    const login = await post(app, '/api/auth/login', { email: me.email, password: 'password123' });
+    assert.deepEqual(login.json().user, saved.json().user);
+    for (const name of ['', ' \t ', 'a'.repeat(101), 42, null]) {
+      const invalid = await app.inject({
+        method: 'POST',
+        url: '/api/auth/profile',
+        headers,
+        payload: { name },
+      });
+      assert.equal(invalid.statusCode, 400, invalid.body);
+    }
+    const boundary = await app.inject({
+      method: 'POST',
+      url: '/api/auth/profile',
+      headers,
+      payload: { name: 'a'.repeat(100) },
+    });
+    assert.equal(boundary.statusCode, 200, boundary.body);
+    await app.close();
+  });
+
+  it('verifies the current password, enforces bounds and preserves sessions and notes', async () => {
+    const app = makeApp();
+    const cookie = await signup(app);
+    const login = await post(app, '/api/auth/login', {
+      email: 'a@example.com',
+      password: 'password123',
+    });
+    const otherCookie = (login.headers['set-cookie'] as string[])[0].split(';')[0];
+    const me = (await app.inject({ url: '/api/me', headers: { cookie } })).json();
+    const headers = { cookie, 'x-sheafly-user': me.id, origin: 'http://localhost' };
+    await sync(app, cookie, { since: 0, changes: [note('preserved', 1)] });
+    for (const newPassword of ['short', 'x'.repeat(257), 12345678]) {
+      const invalid = await app.inject({
+        method: 'POST',
+        url: '/api/auth/change-password',
+        headers,
+        payload: { currentPassword: 'password123', newPassword },
+      });
+      assert.equal(invalid.statusCode, 400, invalid.body);
+    }
+    const wrong = await app.inject({
+      method: 'POST',
+      url: '/api/auth/change-password',
+      headers,
+      payload: { currentPassword: 'incorrect', newPassword: 'replacement123' },
+    });
+    assert.equal(wrong.statusCode, 400);
+    assert.equal(wrong.json().error, 'Current password is incorrect');
+    const saved = await app.inject({
+      method: 'POST',
+      url: '/api/auth/change-password',
+      headers,
+      payload: {
+        currentPassword: 'password123',
+        newPassword: 'replacement123',
+        revokeOtherSessions: true,
+      },
+    });
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.deepEqual(saved.json(), { success: true });
+    assert.equal(
+      (await post(app, '/api/auth/login', { email: me.email, password: 'password123' })).statusCode,
+      401,
+    );
+    assert.equal(
+      (await post(app, '/api/auth/login', { email: me.email, password: 'replacement123' }))
+        .statusCode,
+      200,
+    );
+    for (const sessionCookie of [cookie, otherCookie]) {
+      const result = await sync(app, sessionCookie, { since: 0, changes: [] });
+      assert.equal(result.statusCode, 200, result.body);
+      assert.deepEqual(
+        result.json().changes.map((n: { id: string }) => n.id),
+        ['preserved'],
+      );
+    }
+    await app.close();
+  });
+
+  it('rejects unauthenticated, stale-account, cross-origin and remote HTTP settings requests', async () => {
+    const app = makeApp();
+    const cookie = await signup(app);
+    for (const url of settingsPaths) {
+      for (const [headers, expected] of [
+        [{}, 401],
+        [{ cookie }, 409],
+        [{ cookie, 'x-sheafly-user': 'different' }, 409],
+        [{ cookie, origin: 'https://other.example' }, 403],
+        [{ cookie, host: 'remote.example' }, 403],
+      ] as const) {
+        const result = await app.inject({ method: 'POST', url, headers, payload: {} });
+        assert.equal(result.statusCode, expected, result.body);
+      }
+    }
+    await app.close();
+  });
+
+  it('rate limits repeated settings submissions', async () => {
+    const app = makeApp();
+    for (const url of settingsPaths) {
+      for (let i = 0; i < 20; i++) assert.equal((await post(app, url, {})).statusCode, 401);
+      assert.equal((await post(app, url, {})).statusCode, 429);
+    }
+    await app.close();
   });
 });
 
