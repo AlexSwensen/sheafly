@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "@fastify/rate-limit": "^11.3.0",
-    "@fastify/static": "^10.1.8",
+    "@fastify/static": "^11.0.0",
     "@sheafly/auth": "*",
     "@sheafly/db": "*",
     "drizzle-orm": "^1.0.0-rc.5",
