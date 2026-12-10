@@ -119,7 +119,7 @@ describe('App', () => {
     expect(session.identity).toEqual(identity);
   });
 
-  it('does not let a delayed profile refresh overwrite a newly saved display name', async () => {
+  it('orders a pending profile refresh before a same-value display name save', async () => {
     signIn();
     window.location.hash = '#/settings';
     let finishRefresh!: (response: Response) => void;
@@ -128,19 +128,25 @@ describe('App', () => {
         ? new Promise((resolve) => {
             finishRefresh = resolve;
           })
-        : Promise.resolve(jsonResponse({ user: { ...session.user, name: 'New name' } })),
+        : Promise.resolve(jsonResponse({ user: { ...session.user, name: 'Ada' } })),
     );
     render(<App />);
-    fireEvent.change(await screen.findByLabelText('Display name'), {
-      target: { value: 'New name' },
-    });
+    fireEvent.change(await screen.findByLabelText('Display name'), { target: { value: 'Ada' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save name' }));
-    await screen.findByRole('button', { name: 'Account menu for New name' });
     await act(async () => {
-      finishRefresh(jsonResponse({ id: 'u1', email: 'ada@example.com', name: 'Old name' }));
+      finishRefresh(jsonResponse({ id: 'u1', email: 'ada@example.com', name: 'Remote Bob' }));
     });
-    expect(screen.getByRole('button', { name: 'Account menu for New name' })).toBeTruthy();
-    expect(session.user?.name).toBe('New name');
+    expect(await screen.findByRole('button', { name: 'Account menu for Ada' })).toBeTruthy();
+    expect(session.user?.name).toBe('Ada');
+  });
+
+  it('keeps the refresh error visible when unrelated storage keys change', async () => {
+    signIn();
+    vi.mocked(fetch).mockRejectedValue(new TypeError('offline'));
+    render(<App />);
+    expect(await screen.findByText(/could not be refreshed/)).toBeTruthy();
+    fireEvent(window, new StorageEvent('storage', { key: 'notes.expanded' }));
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
   });
 
   it('expands the sidebar to reveal the current page', async () => {

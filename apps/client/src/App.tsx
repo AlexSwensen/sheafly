@@ -101,7 +101,8 @@ function Workspace({
   useEffect(() => {
     let cancelled = false;
     let refreshing = false;
-    const changed = () => {
+    const changed = (event: Event) => {
+      if (event instanceof StorageEvent && event.key !== null && event.key !== 'notes.user') return;
       if (isCurrentSession(identity)) {
         setUser(session.user);
         setProfileError('');
@@ -110,17 +111,17 @@ function Workspace({
     const refresh = async () => {
       if (refreshing || cancelled || !isCurrentSession(identity)) return;
       refreshing = true;
-      const cachedProfile = JSON.stringify(session.user);
       try {
-        const current = await api<User>(
-          '/api/me',
-          undefined,
-          undefined,
-          AbortSignal.timeout(10_000),
-        );
+        // Fetching under the auth lock orders this read after any in-flight profile save.
         await withAuthLock(async () => {
           if (cancelled || !isCurrentSession(identity)) return;
-          if (JSON.stringify(session.user) !== cachedProfile) return;
+          const current = await api<User>(
+            '/api/me',
+            undefined,
+            undefined,
+            AbortSignal.timeout(10_000),
+          );
+          if (cancelled || !isCurrentSession(identity)) return;
           session.updateProfile(current, identity);
           setProfileError('');
         });
