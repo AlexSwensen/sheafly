@@ -35,6 +35,6 @@
     "@types/node": "^26.6.6",
     "concurrently": "^10.0.6",
     "husky": "^9.1.7",
-    "prettier": "3.9.10"
+    "prettier": "3.10.2"
   }
 }
