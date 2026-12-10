@@ -1,3 +1,13 @@
+## [3.1.0](https://github.com/AlexSwensen/sheafly/compare/v3.0.0...v3.1.0) (2026-12-10)
+
+### Features
+
+* add profile menu and account settings ([72f8fab](https://github.com/AlexSwensen/sheafly/commit/72f8fab796d70a81b966417a55f77465372d1c81))
+
+### Bug Fixes
+
+* order profile refresh under auth lock and ignore unrelated storage events ([69c9351](https://github.com/AlexSwensen/sheafly/commit/69c9351f7e69c8491bc3b5b93c4d4cb8810454f4))
+
 ## [3.0.0](https://github.com/AlexSwensen/sheafly/compare/v2.0.0...v3.0.0) (2026-12-09)
 
 ### ⚠ BREAKING CHANGES
