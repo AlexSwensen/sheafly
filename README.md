@@ -37,7 +37,8 @@ set `ALLOW_SIGNUP: "false"` and run `docker compose up -d` so nobody else can re
 set `HTTPS_ENABLED=false` and `TRUST_PROXY=true` before upgrading to keep its HTTP backend working.
 
 Data (the SQLite DB, signing key and local TLS certificates) is stored in the `notes-data` volume.
-Back up all of `/data`; keep both `secret.key` and `tls-ca.key` private.
+Back up all of `/data` with the server stopped (`docker compose stop`), so the database copy is
+consistent. Keep both `secret.key` and `tls-ca.key` private.
 
 ### Using it on your other devices
 
@@ -82,16 +83,18 @@ clients. Then open the HTTPS URL on your phone and choose **Add to Home Screen**
 
 ### Configuration
 
-| Variable        | Default                              | Description                                                                                        |
-| --------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| `PORT`          | `3000`                               | Server port (HTTPS by default)                                                                     |
-| `HTTPS_ENABLED` | `true`                               | Set to `false` only behind a trusted TLS reverse proxy or for local development                    |
-| `TLS_HOST`      | `localhost`                          | IP address or hostname used to access HTTPS; apply changes by restarting with the new setting      |
-| `DATA_DIR`      | `/data` (Docker), `apps/server/data` | Where `notes.db` and `secret.key` live                                                             |
-| `ALLOW_SIGNUP`  | `true`                               | `false` disables new accounts. The first account can always be created.                            |
-| `AUTH_SECRET`   | auto-generated in `DATA_DIR`         | Secret used to sign authentication cookies                                                         |
-| `TRUST_PROXY`   | `false`                              | Set `true` behind a trusted reverse proxy for HTTPS cookies and real client IP rate limits         |
-| `PUID` / `PGID` | `1000` / `1000`                      | User and group the server runs as. `/data` is chowned to them on start (use `99`/`100` on Unraid). |
+| Variable        | Default                                              | Description                                                                                        |
+| --------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `PORT`          | `3000`                                               | Server port (HTTPS by default)                                                                     |
+| `HOST`          | `0.0.0.0`                                            | Address the server listens on                                                                      |
+| `HTTPS_ENABLED` | `true`                                               | Set to `false` only behind a trusted TLS reverse proxy or for local development                    |
+| `TLS_HOST`      | `localhost`                                          | IP address or hostname used to access HTTPS; apply changes by restarting with the new setting      |
+| `DATA_DIR`      | `/data` (Docker), `apps/server/data`                 | Where `notes.db` and `secret.key` live                                                             |
+| `STATIC_DIR`    | `/app/apps/client/dist` (Docker), `apps/client/dist` | Built client files to serve                                                                        |
+| `ALLOW_SIGNUP`  | `true`                                               | `false` disables new accounts. The first account can always be created.                            |
+| `AUTH_SECRET`   | auto-generated in `DATA_DIR`                         | Secret used to sign authentication cookies                                                         |
+| `TRUST_PROXY`   | `false`                                              | Set `true` behind a trusted reverse proxy for HTTPS cookies and real client IP rate limits         |
+| `PUID` / `PGID` | `1000` / `1000`                                      | User and group the server runs as. `/data` is chowned to them on start (use `99`/`100` on Unraid). |
 
 Before upgrading from the legacy authentication system, sync every device at its existing URL,
 then stop the server and back up all of `/data`. IndexedDB is specific to the exact scheme,
@@ -144,11 +147,11 @@ The Publish workflow pushes to Docker Hub too once these are set in the GitHub r
 
 ## Development
 
-Requires Node 26+. The server runs TypeScript natively, with no build step. This is an [npm workspaces](https://docs.npmjs.com/cli/using-npm/workspaces) monorepo: run every command from the repo root, and there is a single `package-lock.json`.
+Requires Node 26+ and npm 12+. The server runs TypeScript natively, with no build step. This is an [npm workspaces](https://docs.npmjs.com/cli/using-npm/workspaces) monorepo: run every command from the repo root, and there is a single `package-lock.json`.
 
 ```bash
 npm install          # installs all workspaces
-npm run dev          # runs both server and client (see scripts/)
+npm run dev          # runs both, with the API on :3001 instead of :3000
 npm run dev:server   # API on :3000
 npm run dev:client   # Vite on :5173 (proxies /api to :3000)
 npm test             # all tests (client: Vitest, server: node:test)
@@ -182,7 +185,7 @@ Commit messages must follow [Conventional Commits](https://www.conventionalcommi
 
 | Commit                                           | Release           |
 | ------------------------------------------------ | ----------------- |
-| `fix: …`                                         | patch (1.0.**1**) |
+| `fix: …`, `perf: …`                              | patch (1.0.**1**) |
 | `feat: …`                                        | minor (1.**1**.0) |
 | `feat!: …` or a `BREAKING CHANGE:` footer        | major (**2**.0.0) |
 | `docs:`, `chore:`, `test:`, `refactor:`, `ci:` … | no release        |
@@ -206,6 +209,7 @@ apps/
       config.ts           every environment variable is read here
       app.ts              buildApp(): creates Fastify and registers the routes
       sse.ts              tracks open live-update connections per user
+      tls.ts              creates and renews the local CA and HTTPS certificate
       routes/             one file per API area: auth, sync, events (SSE), static files
     test/                 API tests (node:test)
   client/                 @sheafly/client: React PWA (Vite)
@@ -219,7 +223,6 @@ apps/
 packages/
   auth/                   @sheafly/auth: provider-neutral auth interface and Better Auth adapter
   db/                     @sheafly/db: Drizzle ORM schema, migrations, connection logic
-  shared/                 @sheafly/shared: TypeScript types used by both apps (Note, API requests/responses)
   shared/                 @sheafly/shared: TypeScript types used by both apps (Note, API requests/responses)
 ```
 
@@ -237,7 +240,8 @@ To send a pull request:
 1. Fork the repo and create a branch from `main`.
 2. Set up the project as described in [Development](#development).
 3. Make your change and add or update tests next to the code you touched.
-4. Run `npm run lint`, `npm run format:check`, `npm run typecheck`, `npm test` and `npm run build`. CI runs the same checks.
+4. Run `npm run lint`, `npm run format:check`, `npm run typecheck`, `npm run test:coverage` and `npm run build`. CI runs these too, plus a Docker build and a check that
+   database schema changes come with a migration.
 5. Use [Conventional Commits](https://www.conventionalcommits.org) for your commit messages (see [Releases](#releases)), then open the pull request against `main`.
 
 [AGENTS.md](AGENTS.md) summarizes the project conventions (styling, database migrations, identifiers that must not be renamed), so it's worth a quick read before your first change.
